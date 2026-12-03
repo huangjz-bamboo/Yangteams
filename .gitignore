@@ -1,0 +1,23 @@
+# Runtime data & local backups
+data/
+backups/
+*.sqlite3
+*.sqlite3-*
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Frontend build, dependencies & test artifacts
+dist/
+node_modules/
+test-results/
+playwright-report/
+
+# Local Netlify & environment secrets
+.netlify/
+.env*
+*.pem
+*.key

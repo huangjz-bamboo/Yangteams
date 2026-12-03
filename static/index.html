@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f0f0f0"><title>Yangteams · 社区与聊天</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="modulepreload" href="/static/i18n.js">
+<link rel="modulepreload" href="/static/fluent-icons.js">
+<link rel="modulepreload" href="/static/ui.js">
+<link rel="modulepreload" href="/static/views.js">
+<link rel="modulepreload" href="/static/store.js">
+<link rel="modulepreload" href="/static/commands.js">
+<link rel="modulepreload" href="/static/sidebar-width.js">
+<link rel="modulepreload" href="/static/modules.js">
+<script type="module" src="/static/main.js"></script>
+</head>
+<body>
+<div class="shell">
+<header class="top">
+<div class="brand"><button class="icon" data-act="menu" aria-label="工作区导航" aria-controls="side" id="menu-btn"></button><strong>Yangteams</strong></div>
+<button id="find" type="button" data-act="find"></button>
+<div class="utilities"><div id="account"></div><button id="global-more" class="icon" data-act="more" data-scope="global" aria-haspopup="menu" aria-expanded="false" aria-controls="commands"></button></div>
+</header>
+<nav id="app-nav" class="primarynav" aria-label="应用导航"></nav>
+<aside id="side" aria-label="工作区导航"></aside>
+<div id="resize-side" role="separator" aria-orientation="vertical" tabindex="0" aria-controls="side" aria-label="调整侧栏宽度" aria-valuemin="200" aria-valuemax="360" aria-valuenow="252"></div>
+<button hidden class="scrim" data-act="close-nav" aria-label="关闭导航"></button>
+<div class="workspace">
+<main id="main" tabindex="-1"><p class="blank">正在打开工作区…</p></main>
+</div></div>
+<div id="commands" role="menu" hidden></div>
+<dialog id="dialog" aria-labelledby="dlg-title"><div id="dialog-body"></div></dialog>
+<div id="notice" role="status" hidden></div>
+</body></html>
