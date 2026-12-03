@@ -56,6 +56,8 @@ const english = {
   "1 条回复": "1 reply",
   "社区频道": "Community channel",
   "发布帖子": "New post",
+  "在频道中发布": "Post in channel",
+  "分享新发现、文献笔记或发起讨论…": "Share a discovery, reading note, or start a discussion…",
   "发布公告": "New announcement",
   "帖子": "Posts",
   "成员": "Members",

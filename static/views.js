@@ -24,17 +24,23 @@ export function navigation(s, force = false) {
     const prevScroll = $('#side .sidelist')?.scrollTop || 0;
     const spaces = s.home.spaces.map(sp => {
         const selected = sp.id === s.sid;
+        const badgeText = Array.from(sp.name || '?').slice(0, 2).join('');
+        const badge = '<span aria-hidden="true" class="space-badge">' + esc(badgeText) + '</span>';
         const channels = selected && s.detail ? s.detail.channels.map(c =>
             button('channel', c.name, 'hash', c.id === s.cid ? 'active' : '', ident(c.id) + current(c.id === s.cid))).join('') : '';
-        return '<div class="spacebranch">' + button('open-space', sp.name, 'people', 'spacename', ident(sp.id)) +
+        return '<div class="spacebranch"><button type="button" class="spacename' + (selected ? ' current-space' : '') +
+            '" data-act="open-space" ' + ident(sp.id) + '>' + badge + esc(sp.name) + '</button>' +
             (channels ? '<div class="channels">' + channels + '</div>' : '') + '</div>';
     });
     const rooms = s.home.rooms.map(r => button('room', r.name, 'chat', r.id === s.rid ? 'active' : '', ident(r.id) + current(r.id === s.rid)));
     const modules = button('space-mode', t('社区'), 'layers', community ? 'selected' : '', current(community)) +
         button('chat-mode', t('聊天'), 'chat', community ? '' : 'selected', current(!community));
+    const sideHead = '<div class="side-head"><h2 class="sidelabel">' + (community ? t('社区') : t('聊天')) + '</h2>' +
+        button(community ? 'space-actions' : 'new-chat', '', 'plus', 'side-add',
+            'aria-label="' + t(community ? '管理社区列表' : '添加会话') + '" title="' + t(community ? '管理社区列表' : '添加会话') + '"') + '</div>';
     $('#app-nav').innerHTML = modules;
     $('#side').innerHTML = '<div class="mobile-navhead"><strong>' + t('工作区导航') + '</strong>' + button('close-nav', '', 'close', 'icon', 'aria-label="' + t('关闭导航') + '"') + '</div><nav class="mobile-modules primarynav" aria-label="' + t('应用导航') + '">' + modules + '</nav>' +
-        '<div class="sidelist"><h2 class="sidelabel">' + (community ? t('我的社区') : t('聊天列表')) + '</h2>' +
+        '<div class="sidelist">' + sideHead +
         (community ? spaces.join('') : rooms.join('') || '<p class="side-empty">' + t('还没有聊天') + '</p>') + '</div>';
     const nextList = $('#side .sidelist');
     if (nextList && prevScroll) nextList.scrollTop = prevScroll;
@@ -42,13 +48,15 @@ export function navigation(s, force = false) {
         avatar(user.name, user.id) + '</button>' : button('login', t('登录 / 注册'), null, 'account');
 }
 
-function heading(title, subtitle, symbol, primary, scope) {
+function heading(title, subtitle, symbol, primary, scope, tabLabel = '') {
     const label = t(scope === 'channel' ? '频道选项' : '会话选项');
     const overflow = scope ? button('more', '', 'more', 'icon', 'id="context-more" data-scope="' + scope +
         '" aria-haspopup="menu" aria-expanded="false" aria-controls="commands" aria-label="' + label + '" title="' + label + '"') : '';
     return '<header class="heading"><div class="title-icon">' + icon(symbol) + '</div><div class="heading-text">' +
-        (subtitle ? '<small id="crumb">' + esc(subtitle) + '</small>' : '') + '<h1>' + esc(title) + '</h1></div>' +
-        '<div class="heading-actions">' + primary + overflow + '</div></header>';
+        (subtitle ? '<small id="crumb">' + esc(subtitle) + '</small>' : '') +
+        '<div class="title-row"><h1>' + esc(title) + '</h1>' +
+        (tabLabel ? '<span class="head-tab" aria-hidden="true">' + esc(tabLabel) + '</span>' : '') +
+        '</div></div><div class="heading-actions">' + primary + overflow + '</div></header>';
 }
 
 export function feedSkeleton() {
@@ -92,7 +100,13 @@ export function threadItem(r) {
 export function spacePage(s) {
     if (!s.detail) return workspaceSkeleton();
     const channel = s.detail.channels.find(c => c.id === s.cid);
-    return heading(channel?.name || '', s.detail.space.name, 'hash', button('compose', t('发布帖子'), 'edit', 'primary'), 'channel') +
+    const actor = s.home.user;
+    const composeCard = '<div class="compose-wrap"><div class="compose-card"><div class="compose-prompt">' +
+        avatar(actor?.name || s.detail.space.name, actor?.id || s.sid) +
+        '<div class="compose-copy"><strong>' + t('在频道中发布') + '</strong><small>' + t('分享新发现、文献笔记或发起讨论…') + '</small></div></div>' +
+        '<div class="compose-bar">' + button('compose', t('发布帖子'), 'edit', 'primary soft-brand') + '</div></div></div>';
+    return heading(channel?.name || '', s.detail.space.name, 'hash', '', 'channel', t('帖子')) +
+        composeCard +
         '<section class="stream" aria-label="' + t('帖子') + '">' +
         (s.loadingPosts ? feedSkeleton() :
         (s.posts.map(renderPost).join('') || '<div class="blank">' + icon('post') + '<h3>' + t('频道里还没有帖子') + '</h3><p>' + t('写下第一条讨论，和社区成员打个招呼。') + '</p></div>') +
