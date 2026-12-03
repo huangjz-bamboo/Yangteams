@@ -70,7 +70,6 @@ jobs:
           NETLIFY_SITE_ID: ${{ env.SITE_ID }}
         run: |
           npx --yes netlify-cli@latest deploy \
-            --build \
             --prod \
             --site "$NETLIFY_SITE_ID" \
             --message "GitHub Actions sync (${GITHUB_SHA::7})"
