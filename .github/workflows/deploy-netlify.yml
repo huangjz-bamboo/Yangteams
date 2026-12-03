@@ -1,0 +1,83 @@
+name: Deploy to Netlify
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'static/**'
+      - 'netlify/**'
+      - 'scripts/build.mjs'
+      - 'netlify.toml'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/deploy-netlify.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netlify-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Free Build & Sync to Netlify
+    runs-on: ubuntu-latest
+    env:
+      HAS_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN != '' }}
+      SITE_ID: ${{ secrets.NETLIFY_SITE_ID || 'be8f52f2-c202-4e47-895e-a73bb3779bbb' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies & run quality gates
+        run: |
+          npm ci
+          python -m pip install -r requirements.txt
+          python -X utf8 -m unittest discover -s tests -v
+          node --check netlify/functions/api.mjs
+          node --check netlify/lib/sync.mjs
+
+      - name: Notice when NETLIFY_AUTH_TOKEN is not configured yet
+        if: env.HAS_TOKEN != 'true'
+        run: |
+          echo "::notice::尚未配置 NETLIFY_AUTH_TOKEN，本次已完成免费构建校验并跳过自动部署。"
+          cat << 'EOF' >> "$GITHUB_STEP_SUMMARY"
+          ### 待启用：一步打通 Netlify 自动同步
+          请在 GitHub 仓库 **Settings → Secrets and variables → Actions → New repository secret** 中添加：
+          - `NETLIFY_AUTH_TOKEN`：在 Netlify 个人设置（User settings → Applications → Personal access tokens）生成的令牌
+          - （可选）`NETLIFY_SITE_ID`：默认已绑定 `be8f52f2-c202-4e47-895e-a73bb3779bbb`
+          EOF
+          npm run build
+
+      - name: Build on GitHub Runner & Deploy Prebuilt Output to Netlify
+        if: env.HAS_TOKEN == 'true'
+        env:
+          NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          NETLIFY_SITE_ID: ${{ env.SITE_ID }}
+        run: |
+          npx --yes netlify-cli@latest deploy \
+            --build \
+            --prod \
+            --site "$NETLIFY_SITE_ID" \
+            --message "GitHub Actions sync (${GITHUB_SHA::7})"
+
+      - name: Verify live production bootstrap endpoint
+        if: env.HAS_TOKEN == 'true'
+        run: |
+          curl -fsS --retry 3 --retry-delay 2 "https://yangteams.netlify.app/api/bootstrap?mode=space" | head -c 300
+          echo ""
+          echo "Live production verification passed."

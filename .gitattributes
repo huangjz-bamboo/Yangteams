@@ -1,4 +1,5 @@
 * text=auto eol=lf
+netlify/database/migrations/** -text
 *.cmd text eol=crlf
 *.bat text eol=crlf
 *.png binary
