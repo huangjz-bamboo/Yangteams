@@ -28,6 +28,13 @@ jobs:
           npm ci
           npm run build
           node --check netlify/functions/api.mjs
+          node --check netlify/lib/auth.mjs
+          node --check netlify/lib/blobs.mjs
+          node --check netlify/lib/chat.mjs
+          node --check netlify/lib/community.mjs
+          node --check netlify/lib/features.mjs
+          node --check netlify/lib/http.mjs
+          node --check netlify/lib/importer.mjs
           node --check netlify/lib/sync.mjs
 
       - name: Setup Python 3.12

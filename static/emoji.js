@@ -63,9 +63,9 @@ let skin = 0;
 try { skin = Number(localStorage.getItem('yangteams.emojiTone')) || 0; } catch {}
 let mode = 'still';
 
-export function openPicker(button) {
-    const target = button.closest('form')?.querySelector('textarea[name=body]');
-    if (!target || picker) return;
+export function openPicker(button, onPick = null) {
+    const target = onPick ? null : button.closest('form')?.querySelector('textarea[name=body]');
+    if ((!target && !onPick) || picker) return;
     const entries = getEntries();
     field = target;
     trigger = button;
@@ -130,13 +130,18 @@ export function openPicker(button) {
     picker.onclose = () => {
         picker.remove();
         picker = null;
-        if (trigger.isConnected) trigger.focus();
-        if (inserted && field.isConnected) field.focus();
+        if (trigger?.isConnected) trigger.focus();
+        if (inserted && field?.isConnected) field.focus();
     };
     let inserted = false;
     grid.onclick = e => {
         const item = byId.get(e.target.closest('button')?.dataset.emoji);
         if (!item) return;
+        if (onPick) {
+            picker.close();
+            onPick(item.id);
+            return;
+        }
         const value = mode === 'motion' ? ':motion(' + item.id + '):' : byGlyph.get(item.glyph) === item ? item.glyph : ':fluent(' + item.id + '):';
         if (field.value.length - field.selectionEnd + field.selectionStart + value.length > field.maxLength) {
             search.setCustomValidity(t('已达到字数上限'));

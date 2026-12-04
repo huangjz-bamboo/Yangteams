@@ -18,7 +18,7 @@ await rm(output, { recursive: true, force: true });
 await mkdir(new URL('static/', output), { recursive: true });
 
 const staticFiles = [
-  'style.css', 'main.js', 'store.js', 'views.js', 'emoji.js', 'ui.js',
+  'style.css', 'main.js', 'store.js', 'views.js', 'extensions.js', 'emoji.js', 'ui.js',
   'commands.js', 'sidebar-width.js', 'fluent-icons.js', 'fluent-icons-LICENSE.txt',
   'modules.js', 'i18n.js'
 ];
@@ -26,6 +26,7 @@ for (const name of staticFiles) {
   await copyFile(new URL(name, source), new URL('static/' + name, output));
 }
 await cp(new URL('emoji/', source), new URL('static/emoji/', output), { recursive: true });
+await cp(new URL('covers/', source), new URL('static/covers/', output), { recursive: true });
 
 // Build content-hashed immutable production bundles
 const rawCss = await readFile(new URL('style.css', source), 'utf8');
@@ -58,6 +59,7 @@ const bundleOrder = [
   'sidebar-width.js',
   'store.js',
   'ui.js',
+  'extensions.js',
   'views.js',
   'commands.js',
   'main.js'

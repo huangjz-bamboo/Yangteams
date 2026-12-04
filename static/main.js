@@ -1,32 +1,129 @@
 import {t, locale, setLocale} from './i18n.js';
-import {$, esc, icon, avatar, bodyText, ensureEmoji, api, toast, button, control} from './ui.js';
-import {navigation, spacePage, chatPage, renderPost, renderPostActions, renderMessage, messageItems, threadItem, communityPanel, workspaceSkeleton} from './views.js';
+import {$, esc, icon, avatar, when, formatBytes, QUICK_REACTIONS, reactionArt, bodyText, ensureEmoji, api, uploadFiles, uploadMultipart, toast, button, control} from './ui.js';
+import {navigation, spacePage, chatPage, renderPost, renderPostActions, renderPostReactions, renderMessage, messageItems, threadItem, communityPanel, workspaceSkeleton, COVER_PRESETS, resolveChannelCover} from './views.js';
+import {activityPage, calendarPage, peoplePage, meetPage, eventsDrawerHtml, accountModalHtml, teamsImportModalHtml, teamsImportPreviewHtml, globalSearchHtml, renderPollCard} from './extensions.js';
 import {reservedModules} from './modules.js';
 import {setSidebarWidth} from './sidebar-width.js';
 import {openCommands, closeCommands} from './commands.js';
-import {cache, deduped, isFresh, saveSpace, saveFeed, saveThread, saveChat, clearSessionCache, hydrateFromBootstrap, readBootSnapshot, persistBootSnapshot} from './store.js';
+import {cache, deduped, isFresh, saveSpace, saveFeed, saveThread, saveChat, saveMedia, invalidateMedia, clearSessionCache, hydrateFromBootstrap, readBootSnapshot, persistBootSnapshot} from './store.js';
 
 const s = {
-    home: {spaces: [], rooms: [], user: null},
+    home: {spaces: [], rooms: [], user: null, unread_notifications: 0},
     detail: null,
     mode: 'space',
+    tab: 'posts',
     sid: 1,
     cid: 1,
     rid: 0,
     posts: [],
     more: false,
     loadingPosts: false,
+    mediaScope: 'space',
+    mediaOrder: 'desc',
+    mediaQuery: '',
+    mediaItems: [],
+    loadingMedia: false,
+    wikiPage: null,
+    editingWiki: false,
+    taskItems: [],
     messages: [],
     chatMembers: [],
     moreMessages: false,
-    loadingChat: false
+    loadingChat: false,
+    replyQuote: null,
+    notifications: [],
+    notifUnreadOnly: false,
+    calendarEvents: [],
+    calMonth: new Date(),
+    peopleList: [],
+    peopleQuery: '',
+    meetingsList: [],
+    activeMeeting: null,
+    peerId: Math.random().toString(36).slice(2, 10) + '-' + Date.now().toString(36),
+    meetMuted: false,
+    meetVideo: false,
+    meetScreen: false
 };
 
 const dlg = $('#dialog'), main = $('#main'), side = $('#side');
 const narrow = matchMedia('(max-width:767px)');
-let version = 0, polling = false, resume = null, selectedPost = 0;
+const SPACE_TABS = ['posts', 'files', 'photos', 'wiki', 'tasks'];
+const PRIMARY_MODES = ['space', 'chat', 'activity', 'calendar', 'meet', 'people'];
+
+let version = 0, polling = false, resume = null, selectedPost = 0, modTargetPost = 0;
 let nextPoll = 0, lastActiveAt = Date.now(), tempSeq = 0;
 let collapsed = false, returnTarget = null;
+let queuedAttachments = [];
+let lightboxList = [], lightboxIndex = 0;
+let stagedTeamsFile = null;
+
+// WebRTC state
+let localStream = null, screenStream = null, meetTimer = 0, meetBusy = false;
+const peerConnections = new Map();
+const remoteStreams = new Map();
+const pendingSignals = [];
+const RTC_CONFIG = {iceServers: [{urls: 'stun:stun.l.google.com:19302'}]};
+
+// Hidden file input & floating 3D Quick Reaction bar
+const hiddenUpload = document.createElement('input');
+hiddenUpload.type = 'file';
+hiddenUpload.multiple = true;
+hiddenUpload.hidden = true;
+document.body.append(hiddenUpload);
+let uploadHandler = null;
+hiddenUpload.addEventListener('change', async () => {
+    const files = [...(hiddenUpload.files || [])];
+    hiddenUpload.value = '';
+    if (files.length && uploadHandler) {
+        try { await uploadHandler(files); } catch (err) { errorText(err); }
+    }
+});
+
+const reactBar = document.createElement('div');
+reactBar.id = 'react-bar';
+reactBar.className = 'react-popover';
+reactBar.setAttribute('role', 'toolbar');
+reactBar.hidden = true;
+document.body.append(reactBar);
+let reactTargetPost = 0, reactAnchor = null;
+
+function closeReactPopover(restore = false) {
+    if (reactBar.hidden) return;
+    reactBar.hidden = true;
+    const prev = reactAnchor;
+    reactAnchor = null;
+    reactTargetPost = 0;
+    if (restore && prev?.isConnected) prev.focus();
+}
+
+function openReactPopover(trigger, pid) {
+    if (!reactBar.hidden && reactAnchor === trigger) {
+        closeReactPopover(true);
+        return;
+    }
+    closeCommands();
+    reactAnchor = trigger;
+    reactTargetPost = pid;
+    reactBar.innerHTML = QUICK_REACTIONS.map(r =>
+        '<button type="button" class="react-pick" data-act="pick-react" data-emoji="' + r.id + '" aria-label="' + esc(r.name) + '" title="' + esc(r.name) + '">' + reactionArt(r.id) + '</button>'
+    ).join('') + '<button type="button" class="react-more" data-act="more-react" aria-label="' + t('更多表情') + '" title="' + t('更多表情') + '">' + icon('plus') + '</button>';
+    reactBar.hidden = false;
+    const bounds = trigger.getBoundingClientRect();
+    const left = Math.max(8, Math.min(innerWidth - reactBar.offsetWidth - 8, bounds.left));
+    const top = bounds.top - reactBar.offsetHeight - 6 >= 8 ? bounds.top - reactBar.offsetHeight - 6 : bounds.bottom + 6;
+    reactBar.style.left = left + 'px';
+    reactBar.style.top = top + 'px';
+}
+
+document.addEventListener('pointerdown', e => {
+    if (!reactBar.hidden && !reactBar.contains(e.target) && !reactAnchor?.contains(e.target)) {
+        closeReactPopover();
+    }
+});
+window.addEventListener('resize', () => closeReactPopover());
+document.addEventListener('scroll', e => {
+    if (!reactBar.hidden && !reactBar.contains(e.target)) closeReactPopover();
+}, true);
 
 function markActive() {
     lastActiveAt = Date.now();
@@ -64,25 +161,42 @@ side.addEventListener('keydown', e => {
 });
 
 function parseHash(raw = location.hash.slice(1)) {
-    const [page, a, b] = raw.split('/');
-    const mode = page === 'chat' ? 'chat' : 'space';
-    return mode === 'chat'
-        ? {mode, sid: 0, cid: 0, rid: Number(a) || 0}
-        : {mode, sid: Number(a) || 0, cid: Number(b) || 0, rid: 0};
+    const [page, a, b, c] = raw.split('/');
+    const mode = PRIMARY_MODES.includes(page) ? page : 'space';
+    if (mode === 'chat') return {mode, sid: 0, cid: 0, rid: Number(a) || 0, tab: 'posts', code: ''};
+    if (mode === 'meet') return {mode, sid: 0, cid: 0, rid: 0, tab: 'posts', code: a || ''};
+    if (mode !== 'space') return {mode, sid: 0, cid: 0, rid: 0, tab: 'posts', code: ''};
+    const tab = SPACE_TABS.includes(c) ? c : 'posts';
+    return {mode: 'space', sid: Number(a) || 0, cid: Number(b) || 0, rid: 0, tab, code: ''};
+}
+
+function renderActivePage() {
+    if (s.mode === 'chat') return chatPage(s);
+    if (s.mode === 'activity') return activityPage(s);
+    if (s.mode === 'calendar') return calendarPage(s);
+    if (s.mode === 'meet') return meetPage(s);
+    if (s.mode === 'people') return peoplePage(s);
+    return spacePage(s);
 }
 
 function draw(forceNav = false) {
     closeCommands();
+    closeReactPopover();
     const composer = s.mode === 'chat' ? $('#send-message textarea') : null;
     const hadFocus = composer && document.activeElement === composer;
     const draft = composer ? composer.value : undefined;
     const selStart = composer ? composer.selectionStart : 0;
     const selEnd = composer ? composer.selectionEnd : 0;
 
+    const searchInput = $('#media-query') || $('#people-query');
+    const searchId = searchInput?.id || '';
+    const hadSearchFocus = searchInput && document.activeElement === searchInput;
+    const searchPos = searchInput ? searchInput.selectionStart : 0;
+
     navigation(s, forceNav);
     main.classList.toggle('chat-view', s.mode === 'chat');
     main.removeAttribute('aria-busy');
-    main.innerHTML = s.mode === 'space' ? spacePage(s) : chatPage(s);
+    main.innerHTML = renderActivePage();
 
     if (draft !== undefined && $('#send-message textarea')) {
         const nextComposer = $('#send-message textarea');
@@ -92,7 +206,13 @@ function draw(forceNav = false) {
             nextComposer.setSelectionRange(selStart, selEnd);
         }
     }
+    if (hadSearchFocus && searchId && $('#' + searchId)) {
+        const nextInput = $('#' + searchId);
+        nextInput.focus({preventScroll: true});
+        nextInput.setSelectionRange(searchPos, searchPos);
+    }
     if ($('#messages')) $('#messages').scrollTop = $('#messages').scrollHeight;
+    if (s.mode === 'meet' && s.activeMeeting) bindMeetingVideos();
 }
 
 function patchPostActions(post) {
@@ -100,7 +220,309 @@ function patchPostActions(post) {
     if (box) box.innerHTML = renderPostActions(post);
 }
 
-function applyBootstrap(data) {
+function patchPostReactions(post) {
+    const box = main.querySelector('[data-post="' + post.id + '"] .post-reactions');
+    if (box) box.innerHTML = renderPostReactions(post);
+}
+
+function mediaCacheKey() {
+    const kind = s.tab === 'photos' ? 'photo' : 'file';
+    const scopeCid = s.mediaScope === 'channel' ? s.cid : 0;
+    return [s.sid, scopeCid, kind, s.mediaOrder].join(':');
+}
+
+async function loadMedia(stamp = version) {
+    if (s.mode !== 'space' || !['files', 'photos'].includes(s.tab) || !s.sid) return;
+    const kind = s.tab === 'photos' ? 'photo' : 'file';
+    const scopeCid = s.mediaScope === 'channel' ? s.cid : 0;
+    const key = mediaCacheKey();
+    const cached = cache.media.get(key);
+    if (cached) {
+        s.mediaItems = [...cached.items];
+        s.loadingMedia = false;
+        draw();
+        if (isFresh(cached)) return;
+    } else {
+        s.mediaItems = [];
+        s.loadingMedia = true;
+        draw();
+    }
+    const params = new URLSearchParams({kind, order: s.mediaOrder});
+    if (scopeCid) params.set('cid', String(scopeCid));
+    const data = await deduped('media:' + key, () => api('spaces/' + s.sid + '/media?' + params.toString()));
+    saveMedia(key, data.items);
+    if (stamp !== version || s.mode !== 'space' || mediaCacheKey() !== key) return;
+    s.mediaItems = data.items;
+    s.loadingMedia = false;
+    draw();
+}
+
+async function loadWiki(stamp = version) {
+    if (s.mode !== 'space' || s.tab !== 'wiki' || !s.cid) return;
+    const cid = s.cid;
+    const res = await api('channels/' + cid + '/wiki');
+    if (stamp !== version || s.mode !== 'space' || s.cid !== cid || s.tab !== 'wiki') return;
+    s.wikiPage = res.page;
+    s.editingWiki = false;
+    draw();
+}
+
+async function loadTasks(stamp = version) {
+    if (s.mode !== 'space' || s.tab !== 'tasks' || !s.cid) return;
+    const cid = s.cid;
+    const res = await api('channels/' + cid + '/tasks');
+    if (stamp !== version || s.mode !== 'space' || s.cid !== cid || s.tab !== 'tasks') return;
+    s.taskItems = res.items;
+    draw();
+}
+
+async function loadNotifications(stamp = version) {
+    const res = await api('notifications' + (s.notifUnreadOnly ? '?unread=1' : ''));
+    if (stamp !== version) return;
+    s.notifications = res.items;
+    s.home.unread_notifications = res.unread_count;
+    draw(true);
+}
+
+async function loadCalendar(stamp = version) {
+    const res = await api('events');
+    if (stamp !== version) return;
+    s.calendarEvents = res.items;
+    draw();
+}
+
+async function loadPeople(stamp = version) {
+    const res = await api('people');
+    if (stamp !== version) return;
+    s.peopleList = res.items;
+    draw();
+}
+
+async function loadMeetings(stamp = version) {
+    const res = await api('meetings');
+    if (stamp !== version) return;
+    s.meetingsList = res.items;
+    draw();
+}
+
+// --- WebRTC Meeting Engine ---
+function activeVideoTrack() {
+    if (s.meetScreen && screenStream) return screenStream.getVideoTracks()[0] || null;
+    if (s.meetVideo && localStream) return localStream.getVideoTracks()[0] || null;
+    return null;
+}
+
+function bindMeetingVideos() {
+    const localEl = $('#local-video');
+    const localPh = $('#local-placeholder');
+    const vTrack = activeVideoTrack();
+    if (localEl) {
+        if (vTrack) {
+            const previewStream = new MediaStream([vTrack]);
+            if (localEl.srcObject !== previewStream) localEl.srcObject = previewStream;
+            if (localPh) localPh.hidden = true;
+        } else {
+            localEl.srcObject = null;
+            if (localPh) localPh.hidden = false;
+        }
+    }
+    for (const [pid, stream] of remoteStreams.entries()) {
+        const el = document.getElementById('vid-' + pid);
+        if (el && el.srcObject !== stream) {
+            el.srcObject = stream;
+            const hasLiveVideo = stream.getVideoTracks().some(tk => tk.readyState === 'live');
+            const ph = el.parentElement?.querySelector('.tile-placeholder');
+            if (ph) ph.hidden = hasLiveVideo;
+        }
+    }
+}
+
+async function replaceOutgoingVideoTrack() {
+    const vTrack = activeVideoTrack();
+    for (const pc of peerConnections.values()) {
+        const sender = pc.getSenders().find(sn => sn.track?.kind === 'video');
+        if (sender) {
+            await sender.replaceTrack(vTrack).catch(() => {});
+        } else if (vTrack && localStream) {
+            pc.addTrack(vTrack, localStream);
+        }
+    }
+    bindMeetingVideos();
+}
+
+function getOrCreatePeer(remotePeerId, initiator) {
+    if (peerConnections.has(remotePeerId)) return peerConnections.get(remotePeerId);
+    if (typeof RTCPeerConnection === 'undefined') return null;
+    const pc = new RTCPeerConnection(RTC_CONFIG);
+    peerConnections.set(remotePeerId, pc);
+    if (localStream) {
+        for (const tk of localStream.getAudioTracks()) pc.addTrack(tk, localStream);
+    }
+    const vTrack = activeVideoTrack();
+    if (vTrack) pc.addTrack(vTrack, localStream || new MediaStream([vTrack]));
+
+    pc.onicecandidate = ev => {
+        if (ev.candidate) pendingSignals.push({to: remotePeerId, kind: 'ice', payload: ev.candidate});
+    };
+    pc.ontrack = ev => {
+        const stream = ev.streams?.[0] || new MediaStream([ev.track]);
+        remoteStreams.set(remotePeerId, stream);
+        bindMeetingVideos();
+    };
+    pc.onnegotiationneeded = async () => {
+        if (!initiator || pc.signalingState !== 'stable') return;
+        try {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            pendingSignals.push({to: remotePeerId, kind: 'offer', payload: pc.localDescription});
+        } catch {}
+    };
+    if (initiator) {
+        pc.createOffer().then(offer => pc.setLocalDescription(offer)).then(() => {
+            pendingSignals.push({to: remotePeerId, kind: 'offer', payload: pc.localDescription});
+        }).catch(() => {});
+    }
+    return pc;
+}
+
+async function handleMeetingSignals(signals) {
+    for (const sig of signals || []) {
+        const pc = getOrCreatePeer(sig.from, false);
+        if (!pc) continue;
+        try {
+            if (sig.kind === 'offer') {
+                await pc.setRemoteDescription(new RTCSessionDescription(sig.payload));
+                const ans = await pc.createAnswer();
+                await pc.setLocalDescription(ans);
+                pendingSignals.push({to: sig.from, kind: 'answer', payload: pc.localDescription});
+            } else if (sig.kind === 'answer') {
+                await pc.setRemoteDescription(new RTCSessionDescription(sig.payload));
+            } else if (sig.kind === 'ice' && sig.payload) {
+                await pc.addIceCandidate(new RTCIceCandidate(sig.payload));
+            }
+        } catch {}
+    }
+}
+
+function cleanupMeetingClient() {
+    clearInterval(meetTimer);
+    meetTimer = 0;
+    for (const pc of peerConnections.values()) {
+        try { pc.close(); } catch {}
+    }
+    peerConnections.clear();
+    remoteStreams.clear();
+    pendingSignals.length = 0;
+    if (localStream) {
+        for (const tk of localStream.getTracks()) tk.stop();
+        localStream = null;
+    }
+    if (screenStream) {
+        for (const tk of screenStream.getTracks()) tk.stop();
+        screenStream = null;
+    }
+    s.activeMeeting = null;
+    s.meetVideo = false;
+    s.meetScreen = false;
+    s.meetMuted = false;
+}
+
+async function syncMeetingRoom(chatText = '') {
+    if (!s.activeMeeting || meetBusy) return;
+    meetBusy = true;
+    const code = s.activeMeeting.code;
+    const outSignals = pendingSignals.splice(0, 20);
+    try {
+        const res = await api('meetings/' + encodeURIComponent(code) + '/sync', {
+            peer_id: s.peerId,
+            muted: s.meetMuted,
+            video: s.meetVideo,
+            screen: s.meetScreen,
+            signals: outSignals,
+            chat: chatText
+        });
+        const prevPeersSig = JSON.stringify((s.activeMeeting?.peers || []).map(p => p.peer_id + ':' + p.muted + ':' + p.video + ':' + p.screen));
+        const nextPeersSig = JSON.stringify((res.peers || []).map(p => p.peer_id + ':' + p.muted + ':' + p.video + ':' + p.screen));
+        const prevMsgLen = s.activeMeeting?.messages?.length || 0;
+
+        s.activeMeeting = {...res.meeting, peers: res.peers, messages: res.messages};
+
+        const activeIds = new Set((res.peers || []).map(p => p.peer_id));
+        for (const pid of [...peerConnections.keys()]) {
+            if (!activeIds.has(pid)) {
+                try { peerConnections.get(pid).close(); } catch {}
+                peerConnections.delete(pid);
+                remoteStreams.delete(pid);
+            }
+        }
+        for (const p of res.peers || []) {
+            if (p.peer_id !== s.peerId && !peerConnections.has(p.peer_id)) {
+                getOrCreatePeer(p.peer_id, s.peerId < p.peer_id);
+            }
+        }
+        await handleMeetingSignals(res.signals);
+
+        if (s.mode === 'meet') {
+            if (prevPeersSig !== nextPeersSig) {
+                draw();
+            } else if ((res.messages?.length || 0) !== prevMsgLen && $('#meet-msgs')) {
+                $('#meet-msgs').innerHTML = res.messages.map(m =>
+                    '<div class="meet-msg"><b>' + esc(m.name) + '</b> <small>' + when(m.created) + '</small><p>' + esc(m.body) + '</p></div>'
+                ).join('');
+                $('#meet-msgs').scrollTop = $('#meet-msgs').scrollHeight;
+            }
+        }
+    } catch (err) {
+        cleanupMeetingClient();
+        if (s.mode === 'meet') {
+            errorText(err);
+            await loadMeetings();
+        }
+    } finally {
+        meetBusy = false;
+    }
+}
+
+async function joinMeeting(code) {
+    const cleanCode = String(code || '').trim().toLowerCase();
+    if (!cleanCode) return;
+    return requireUser(async () => {
+        cleanupMeetingClient();
+        if (navigator.mediaDevices?.getUserMedia) {
+            try {
+                localStream = await navigator.mediaDevices.getUserMedia({audio: true, video: false});
+            } catch {
+                localStream = null;
+            }
+        }
+        s.activeMeeting = {code: cleanCode, title: cleanCode, peers: [], messages: [], creator: 0};
+        s.mode = 'meet';
+        if (location.hash !== '#meet/' + cleanCode) history.pushState(null, '', '#meet/' + cleanCode);
+        await syncMeetingRoom();
+        if (s.activeMeeting) {
+            draw();
+            meetTimer = setInterval(() => syncMeetingRoom(), 1600);
+        }
+    });
+}
+
+async function leaveMeeting(endForAll = false) {
+    const code = s.activeMeeting?.code;
+    const pid = s.peerId;
+    cleanupMeetingClient();
+    if (code) {
+        await api('meetings/' + encodeURIComponent(code) + '/sync', {
+            peer_id: pid,
+            action: endForAll ? 'end' : 'leave'
+        }).catch(() => {});
+    }
+    if (s.mode === 'meet') {
+        if (location.hash !== '#meet') history.pushState(null, '', '#meet');
+        await loadMeetings();
+    }
+}
+
+function applyBootstrap(data, tab = s.tab, targetMode = data.mode) {
     hydrateFromBootstrap(data);
     if (data.mode === 'chat') {
         Object.assign(s, {
@@ -112,9 +534,11 @@ function applyBootstrap(data) {
             moreMessages: data.chat.more,
             loadingChat: false
         });
+        draw(true);
     } else {
         Object.assign(s, {
-            mode: 'space',
+            mode: targetMode && PRIMARY_MODES.includes(targetMode) ? targetMode : 'space',
+            tab: SPACE_TABS.includes(tab) ? tab : 'posts',
             home: data.home,
             sid: data.sid,
             cid: data.cid,
@@ -123,14 +547,20 @@ function applyBootstrap(data) {
             more: data.posts.more,
             loadingPosts: false
         });
+        draw(true);
+        if (s.mode === 'space') {
+            if (['files', 'photos'].includes(s.tab)) loadMedia(version).catch(errorText);
+            else if (s.tab === 'wiki') loadWiki(version).catch(errorText);
+            else if (s.tab === 'tasks') loadTasks(version).catch(errorText);
+        }
     }
-    draw();
     persistBootSnapshot(s);
 }
 
 async function loadBootstrap(stamp, opts = {}) {
     const route = opts.mode ? opts : parseHash();
-    const params = new URLSearchParams({mode: route.mode});
+    const bootMode = route.mode === 'chat' ? 'chat' : 'space';
+    const params = new URLSearchParams({mode: bootMode});
     if (route.sid) params.set('sid', String(route.sid));
     if (route.cid) params.set('cid', String(route.cid));
     if (route.rid) params.set('rid', String(route.rid));
@@ -138,7 +568,14 @@ async function loadBootstrap(stamp, opts = {}) {
     const data = await api('bootstrap?' + params.toString());
     if (stamp !== version) return;
     if ((data.home.user?.id || 0) !== prevUserId) clearSessionCache();
-    applyBootstrap(data);
+    applyBootstrap(data, route.tab || 'posts', route.mode);
+    if (route.mode === 'activity') await loadNotifications(stamp);
+    else if (route.mode === 'calendar') await loadCalendar(stamp);
+    else if (route.mode === 'people') await loadPeople(stamp);
+    else if (route.mode === 'meet') {
+        if (route.code) await joinMeeting(route.code);
+        else await loadMeetings(stamp);
+    }
 }
 
 async function refresh(opts = {}) {
@@ -151,13 +588,59 @@ function errorText(e) {
     toast(e.message || t('连接失败，请重试。'));
 }
 
+async function switchTab(nextTab) {
+    if (!SPACE_TABS.includes(nextTab) || s.mode !== 'space') return;
+    s.tab = nextTab;
+    s.editingWiki = false;
+    const suffix = nextTab === 'posts' ? '' : '/' + nextTab;
+    const targetHash = 'space/' + s.sid + '/' + s.cid + suffix;
+    if (location.hash !== '#' + targetHash) history.pushState(null, '', '#' + targetHash);
+    main.scrollTop = 0;
+    if (nextTab === 'posts') {
+        draw();
+        return;
+    }
+    if (nextTab === 'wiki') {
+        draw();
+        await loadWiki(++version);
+        return;
+    }
+    if (nextTab === 'tasks') {
+        draw();
+        await loadTasks(++version);
+        return;
+    }
+    await loadMedia(++version);
+}
+
 async function go(hash) {
     closeNav();
     if (dlg.open) dlg.close();
     if (location.hash !== '#' + hash) history.pushState(null, '', '#' + hash);
     const route = parseHash(hash);
+    if (route.mode !== 'meet' && s.activeMeeting) {
+        leaveMeeting(false).catch(() => {});
+    }
     nextPoll = 0;
     const stamp = ++version;
+
+    if (['activity', 'calendar', 'people', 'meet'].includes(route.mode)) {
+        if (!s.home.spaces.length) {
+            await loadBootstrap(stamp, route);
+            return;
+        }
+        s.mode = route.mode;
+        main.scrollTop = 0;
+        draw(true);
+        if (route.mode === 'activity') await loadNotifications(stamp);
+        else if (route.mode === 'calendar') await loadCalendar(stamp);
+        else if (route.mode === 'people') await loadPeople(stamp);
+        else if (route.mode === 'meet') {
+            if (route.code) await joinMeeting(route.code);
+            else await loadMeetings(stamp);
+        }
+        return;
+    }
 
     if (route.mode === 'space') {
         const targetSid = route.sid || s.sid || s.home.spaces[0]?.id || 0;
@@ -167,21 +650,37 @@ async function go(hash) {
             const cachedFeed = cache.feeds.get(cid);
             Object.assign(s, {
                 mode: 'space',
+                tab: route.tab || 'posts',
                 sid: targetSid,
                 cid,
                 detail: cachedSpace,
                 posts: cachedFeed ? [...cachedFeed.items] : [],
                 more: Boolean(cachedFeed?.more),
-                loadingPosts: !cachedFeed
+                loadingPosts: !cachedFeed && route.tab === 'posts',
+                editingWiki: false
             });
             main.scrollTop = 0;
+            if (['files', 'photos'].includes(s.tab)) {
+                await loadMedia(stamp);
+                return;
+            }
+            if (s.tab === 'wiki') {
+                draw();
+                await loadWiki(stamp);
+                return;
+            }
+            if (s.tab === 'tasks') {
+                draw();
+                await loadTasks(stamp);
+                return;
+            }
             draw();
             if (cachedFeed) {
                 persistBootSnapshot(s);
                 if (!isFresh(cachedFeed)) {
                     deduped('feed:' + cid, () => api('channels/' + cid + '/posts')).then(batch => {
                         saveFeed(cid, batch.items, batch.more);
-                        if (stamp === version && s.mode === 'space' && s.cid === cid) {
+                        if (stamp === version && s.mode === 'space' && s.cid === cid && s.tab === 'posts') {
                             s.posts = batch.items;
                             s.more = batch.more;
                             draw();
@@ -202,6 +701,7 @@ async function go(hash) {
             return;
         }
         s.mode = 'space';
+        s.tab = route.tab || 'posts';
         if (targetSid) s.sid = targetSid;
         s.loadingPosts = true;
         navigation(s);
@@ -209,13 +709,14 @@ async function go(hash) {
         main.setAttribute('aria-busy', 'true');
         main.innerHTML = workspaceSkeleton();
         main.scrollTop = 0;
-        await loadBootstrap(stamp, {mode: 'space', sid: targetSid, cid: route.cid});
+        await loadBootstrap(stamp, {mode: 'space', sid: targetSid, cid: route.cid, tab: route.tab});
         return;
     }
 
     const rid = route.rid || s.rid || s.home.rooms[0]?.id || 0;
     s.mode = 'chat';
     s.rid = rid;
+    s.replyQuote = null;
     main.scrollTop = 0;
     if (!rid) {
         s.messages = [];
@@ -263,19 +764,23 @@ window.addEventListener('popstate', () => {
     go(location.hash.slice(1)).catch(errorText);
 });
 
-function modal(title, content) {
+function modal(title, content, extraClass = '') {
     if (!dlg.open) {
         const el = document.activeElement;
         returnTarget = {el, id: el?.id, act: el?.dataset?.act, item: el?.dataset?.id};
     }
-    dlg.classList.toggle('drawer', [t('帖子讨论'), t('社区成员'), t('社区资料'), t('聊天成员')].includes(title));
+    dlg.className = '';
+    if ([t('帖子讨论'), t('社区成员'), t('社区资料'), t('聊天成员'), t('社区活动')].includes(title)) dlg.classList.add('drawer');
+    if (extraClass) dlg.classList.add(extraClass);
     $('#dialog-body').innerHTML = '<header class="modal-head"><h2 id="dlg-title">' + esc(title) + '</h2>' + button('close', '', 'close', 'icon', 'aria-label="' + t('关闭') + '"') + '</header>' + content;
     if (!dlg.open) dlg.showModal();
-    const input = dlg.querySelector('input:not([readonly]),textarea');
+    const input = dlg.querySelector('input:not([readonly]):not([type=file]),textarea');
     if (input) input.focus();
 }
 
 dlg.addEventListener('close', () => {
+    queuedAttachments = [];
+    stagedTeamsFile = null;
     if (dlg.open || !returnTarget) return;
     const {el, id, act, item} = returnTarget;
     const successor = el?.isConnected ? el : (id && document.getElementById(id)) ||
@@ -305,7 +810,7 @@ function requireUser(next) {
 }
 
 function memberAction(next) {
-    return requireUser(async () => {
+    return requireUser(() => {
         if (s.detail?.space?.joined) return next();
         resume = next;
         form(t('加入社区：{name}', {name: s.detail.space.name}), 'join-public', '<p class="hint">' + t('加入后即可发帖、回复和参与讨论。') + '</p>', t('加入社区'));
@@ -313,7 +818,11 @@ function memberAction(next) {
 }
 
 function spaceActions() {
-    modal(t('社区'), '<div class="choices">' + button('new-space', t('创建私密社区'), 'plus', 'choice') + button('join-code', t('使用邀请码加入'), 'join', 'choice') + '</div>');
+    modal(t('社区'), '<div class="choices">' +
+        button('new-space', t('创建私密社区'), 'plus', 'choice') +
+        button('join-code', t('使用邀请码加入'), 'join', 'choice') +
+        button('teams-import', t('导入 Teams 历史数据'), 'import', 'choice') +
+        '</div>');
 }
 
 function newChat(handle = '') {
@@ -323,12 +832,150 @@ function newChat(handle = '') {
         t('开始聊天')));
 }
 
-function compose(announcement = false) {
-    return memberAction(() => form(t('在「{name}」发布', {name: s.detail.channels.find(c => c.id === s.cid).name}), 'compose',
-        '<label class="field">' + t('类型') + '<select name="kind"><option value="post">' + t('帖子') + '</option><option value="announcement"' + (announcement ? ' selected' : '') + '>' + t('公告') + '</option></select></label>' +
-        control(t('标题'), 'title', {max: 120, optional: true, hint: t('普通帖子可选，公告必填')}) +
-        control(t('正文'), 'body', {area: true, max: 6000, hint: t('分享一个发现，或提出一个问题…')}),
-        t('发布')));
+function renderQueuedAttachments() {
+    const box = dlg.querySelector('.attach-queue');
+    if (!box) return;
+    const area = dlg.querySelector('textarea[name=body]');
+    if (area) area.required = queuedAttachments.length === 0;
+    box.innerHTML = queuedAttachments.map(a =>
+        '<span class="attach-chip">' +
+        (a.kind === 'photo' ? '<img src="' + esc(a.url) + '" alt="">' : icon('attach')) +
+        '<span>' + esc(a.name) + ' <small>(' + formatBytes(a.size) + ')</small></span>' +
+        '<button type="button" class="chip-rm" data-act="rm-attach" data-id="' + a.id + '" aria-label="' + t('移除附件') + '">×</button></span>'
+    ).join('');
+}
+
+function compose(announcement = false, initialFiles = null) {
+    return memberAction(() => {
+        queuedAttachments = [];
+        form(t('在「{name}」发布', {name: s.detail.channels.find(c => c.id === s.cid).name}), 'compose',
+            '<label class="field">' + t('类型') + '<select name="kind"><option value="post">' + t('帖子') + '</option><option value="announcement"' + (announcement ? ' selected' : '') + '>' + t('公告') + '</option></select></label>' +
+            control(t('标题'), 'title', {max: 120, optional: true, hint: t('普通帖子可选，公告必填')}) +
+            control(t('正文'), 'body', {area: true, max: 6000, hint: t('分享一个发现，或提出一个问题…')}) +
+            '<div class="attach-bar">' + button('compose-attach', t('添加图片或文件'), 'attach', 'outline') + '</div>' +
+            '<div class="attach-queue"></div>',
+            t('发布'));
+        if (initialFiles?.length) {
+            uploadIntoComposer(initialFiles);
+        }
+    });
+}
+
+function openPollComposer() {
+    return memberAction(() => {
+        form(t('发起投票'), 'new-poll',
+            control('投票主题', 'question', {max: 140, hint: '例如：本周读书会研讨哪篇文献？'}) +
+            control('选项（每行一项，2–10 项）', 'options_raw', {area: true, max: 900, hint: '选项一\n选项二\n选项三'}) +
+            control('补充说明', 'body', {area: true, optional: true, max: 2000, hint: '可选：补充背景或参考链接…'}) +
+            '<label class="check-field"><input type="checkbox" name="multi" value="1"> <span>允许多选</span></label>',
+            t('发起投票'));
+    });
+}
+
+function openEventComposer() {
+    return requireUser(() => {
+        const defaultStart = new Date(Date.now() + 3600 * 1000);
+        defaultStart.setMinutes(0, 0, 0);
+        const pad = n => String(n).padStart(2, '0');
+        const localIso = defaultStart.getFullYear() + '-' + pad(defaultStart.getMonth() + 1) + '-' + pad(defaultStart.getDate()) + 'T' + pad(defaultStart.getHours()) + ':00';
+        const inSpace = s.mode === 'space' && s.detail?.space?.joined;
+        form(t('新建活动'), 'new-event',
+            '<input type="hidden" name="space" value="' + (inSpace ? s.sid : 0) + '">' +
+            '<input type="hidden" name="channel" value="' + (inSpace ? s.cid : 0) + '">' +
+            control('活动名称', 'title', {max: 120, hint: '例如：周五田野方法工作坊'}) +
+            '<label class="field">开始时间<input type="datetime-local" name="start_dt" required value="' + localIso + '"></label>' +
+            control('地点或线上会议室', 'location', {optional: true, max: 120, hint: '例如：社会学系 204 / 会议室'}) +
+            control('活动简介', 'description', {area: true, optional: true, max: 1000, hint: '议程、阅读材料或注意事项…'}),
+            t('新建活动'));
+    });
+}
+
+async function openSpaceEventsDrawer() {
+    const res = await api('events?sid=' + s.sid);
+    modal(t('社区活动'), eventsDrawerHtml(res.items), 'drawer');
+}
+
+async function uploadIntoComposer(files) {
+    const status = dlg.querySelector('.err');
+    if (status) status.textContent = '';
+    toast(t('正在上传…'));
+    const res = await uploadFiles(s.cid, files);
+    queuedAttachments.push(...res.items);
+    invalidateMedia(s.sid);
+    renderQueuedAttachments();
+    toast(t('已上传'));
+}
+
+function promptUpload(kind, intoComposer = false) {
+    memberAction(() => {
+        hiddenUpload.accept = kind === 'photo'
+            ? 'image/png,image/jpeg,image/webp,image/gif'
+            : '.png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.7z,.rar,.py,.r,.ipynb,.tex,.bib,.mp3,.mp4,.wav';
+        uploadHandler = async files => {
+            if (intoComposer) {
+                if (!dlg.open) compose(false, files);
+                else await uploadIntoComposer(files);
+                return;
+            }
+            toast(t('正在上传…'));
+            const res = await uploadFiles(s.cid, files);
+            invalidateMedia(s.sid);
+            toast(t('已上传'));
+            if (s.tab === 'posts') {
+                const hasPhoto = res.items.some(x => x.kind === 'photo');
+                await switchTab(hasPhoto && kind === 'photo' ? 'photos' : 'files');
+            } else {
+                await loadMedia(++version);
+            }
+        };
+        hiddenUpload.click();
+    });
+}
+
+function renderLightboxBody() {
+    const item = lightboxList[lightboxIndex];
+    if (!item) return '';
+    const hasMany = lightboxList.length > 1;
+    return '<div class="lightbox-stage"><img src="' + esc(item.url) + '" alt="' + esc(item.name) + '"></div>' +
+        '<div class="lightbox-foot"><div class="lightbox-meta"><b>' + esc(item.name) + '</b><small>' +
+        (item.channel_name ? '#' + esc(item.channel_name) + ' · ' : '') +
+        (item.user_name ? esc(item.user_name) + ' · ' : '') +
+        (item.created ? when(item.created) : '') + (item.width ? ' · ' + item.width + '×' + item.height : '') +
+        (item.size ? ' · ' + formatBytes(item.size) : '') + '</small></div>' +
+        '<div class="lightbox-actions">' +
+        (hasMany ? button('lb-prev', t('上一张'), null, 'outline') + button('lb-next', t('下一张'), null, 'outline') : '') +
+        (item.post ? button('jump-post', t('来自帖子：') + (item.post_title || '#' + item.post), null, 'outline', 'data-cid="' + item.channel + '" data-id="' + item.post + '"') : '') +
+        '<a class="primary file-dl-btn" href="' + esc(item.url) + '?download=1" download="' + esc(item.name) + '">' + icon('download') + '<span>' + t('下载原图') + '</span></a></div></div>';
+}
+
+function openLightbox(attId) {
+    const threadPhotos = selectedPost && cache.threads.get(selectedPost)
+        ? (cache.threads.get(selectedPost).items || []).flatMap(r => (r.attachments || []).filter(a => a.kind === 'photo'))
+        : [];
+    const pool = s.tab === 'photos' && s.mediaItems.length
+        ? s.mediaItems.filter(a => a.kind === 'photo')
+        : [
+            ...s.posts.flatMap(p => (p.attachments || []).filter(a => a.kind === 'photo').map(a => ({
+                ...a,
+                user_name: a.user_name || p.name,
+                post_title: a.post_title || p.title || p.body?.slice(0, 28) || ''
+            }))),
+            ...threadPhotos
+        ];
+    const idx = pool.findIndex(a => a.id === attId);
+    if (idx < 0) return;
+    lightboxList = pool;
+    lightboxIndex = idx;
+    modal(pool[idx].name, renderLightboxBody(), 'lightbox');
+}
+
+function stepLightbox(delta) {
+    if (!lightboxList.length) return;
+    lightboxIndex = (lightboxIndex + delta + lightboxList.length) % lightboxList.length;
+    const item = lightboxList[lightboxIndex];
+    $('#dlg-title').textContent = item.name;
+    const prevHead = $('#dialog-body .modal-head').outerHTML;
+    $('#dialog-body').innerHTML = prevHead + renderLightboxBody();
 }
 
 function renderThreadItems(items) {
@@ -362,9 +1009,25 @@ async function thread(pid) {
 }
 
 function renderMembersHtml(list) {
-    return list.map(m => '<div class="member">' + avatar(m.name, m.id) +
-        '<div><b>' + esc(m.name) + '</b><small>@' + esc(m.handle) + (m.contact ? '' : ' · ' + t('示例成员')) + '</small></div>' +
-        (m.contact && m.id !== s.home.user?.id ? button('contact', t('私聊'), 'chat', 'outline', 'data-handle="' + esc(m.handle) + '"') : '') + '</div>').join('');
+    const uid = s.home.user?.id || 0;
+    const myRole = s.detail?.space?.owner === uid && uid ? 'owner' : (s.detail?.space?.role || '');
+    return list.map(m => {
+        const roleTag = m.role === 'owner' ? t('创建者') : m.role === 'admin' ? t('管理员') : (m.contact ? t('社区成员') : t('示例成员'));
+        const actions = [];
+        if (m.contact && m.id !== uid) {
+            actions.push(button('contact', t('私聊'), 'chat', 'outline', 'data-handle="' + esc(m.handle) + '"'));
+        }
+        if (myRole === 'owner' && m.contact && m.role !== 'owner') {
+            const nextRole = m.role === 'admin' ? 'member' : 'admin';
+            actions.push(button('member-role', m.role === 'admin' ? t('取消管理员') : t('设为管理员'), null, 'outline', 'data-id="' + m.id + '" data-role="' + nextRole + '"'));
+        }
+        if ((myRole === 'owner' || (myRole === 'admin' && m.role === 'member')) && m.role !== 'owner' && m.id !== uid) {
+            actions.push(button('kick-member', t('移除'), null, 'outline', 'data-id="' + m.id + '"'));
+        }
+        return '<div class="member">' + avatar(m.name, m.id, m.avatar, m.presence) +
+            '<div><b>' + esc(m.name) + '</b><small>@' + esc(m.handle) + ' · ' + roleTag + '</small></div>' +
+            '<div class="member-acts">' + actions.join('') + '</div></div>';
+    }).join('');
 }
 
 async function openMembers() {
@@ -382,17 +1045,31 @@ async function openMembers() {
 }
 
 function quickFind() {
-    modal(t('快速查找'), control(t('查找社区、当前社区的频道或聊天'), 'query', {type: 'search', optional: true}) + '<div class="find-results"></div>');
+    modal(t('快速查找'), control(t('搜索帖子、消息、文件或联系人'), 'query', {type: 'search', optional: true}) + '<div class="find-results"></div>');
     const input = dlg.querySelector('[name=query]');
     const items = [
         ...s.home.spaces.map(x => ({name: x.name, route: 'space/' + x.id, icon: 'people'})),
         ...(s.detail?.channels || []).map(x => ({name: x.name, route: 'space/' + s.sid + '/' + x.id, icon: 'hash'})),
         ...s.home.rooms.map(x => ({name: x.name, route: 'chat/' + x.id, icon: 'chat'}))
     ];
+    let searchTimer = 0, reqId = 0;
     function showMatches() {
-        const term = input.value.trim().toLocaleLowerCase(locale);
+        const raw = input.value.trim();
+        const term = raw.toLocaleLowerCase(locale);
         const matches = items.filter(x => x.name.toLocaleLowerCase(locale).includes(term));
-        dlg.querySelector('.find-results').innerHTML = matches.map(x => button('find-target', x.name, x.icon, 'choice', 'data-route="' + x.route + '"')).join('') || '<p class="hint">' + t('没有匹配项') + '</p>';
+        const box = dlg.querySelector('.find-results');
+        if (box) box.innerHTML = globalSearchHtml(matches, null);
+        clearTimeout(searchTimer);
+        if (!raw) return;
+        const myReq = ++reqId;
+        searchTimer = setTimeout(async () => {
+            try {
+                const remote = await api('search?q=' + encodeURIComponent(raw));
+                if (myReq !== reqId || !dlg.open || !input.isConnected) return;
+                const liveBox = dlg.querySelector('.find-results');
+                if (liveBox) liveBox.innerHTML = globalSearchHtml(matches, remote);
+            } catch {}
+        }, 180);
     }
     input.addEventListener('input', showMatches);
     showMatches();
@@ -409,10 +1086,8 @@ async function updateFeed() {
     const stamp = version, cid = s.cid;
     const fresh = await api('channels/' + cid + '/posts');
     if (stamp !== version || s.cid !== cid) return;
-    const oldest = fresh.items.at(-1)?.id ?? 0;
-    const tail = s.posts.filter(p => p.id < oldest);
-    s.posts = [...fresh.items, ...tail];
-    if (!tail.length) s.more = fresh.more;
+    s.posts = fresh.items;
+    s.more = fresh.more;
     saveFeed(cid, s.posts, s.more);
     draw();
     persistBootSnapshot(s);
@@ -447,6 +1122,70 @@ async function toggleLike(id) {
     }
 }
 
+const reactInflight = new Set();
+async function toggleReaction(pid, emoji) {
+    const key = pid + ':' + emoji;
+    if (reactInflight.has(key)) return;
+    const post = s.posts.find(p => p.id === pid);
+    if (!post) return;
+    const prev = (post.reactions || []).map(r => ({...r, users: [...(r.users || [])]}));
+    const list = (post.reactions || []).map(r => ({...r, users: [...(r.users || [])]}));
+    const myName = s.home.user?.name || '';
+    const idx = list.findIndex(r => r.emoji === emoji);
+    if (idx >= 0) {
+        if (list[idx].me) {
+            list[idx].me = false;
+            list[idx].count -= 1;
+            if (myName) list[idx].users = list[idx].users.filter(n => n !== myName);
+            if (list[idx].count <= 0) list.splice(idx, 1);
+        } else {
+            list[idx].me = true;
+            list[idx].count += 1;
+            if (myName && !list[idx].users.includes(myName)) list[idx].users.push(myName);
+        }
+    } else {
+        list.push({emoji, count: 1, me: true, users: myName ? [myName] : []});
+    }
+    post.reactions = list;
+    patchPostReactions(post);
+    reactInflight.add(key);
+    try {
+        const res = await api('posts/' + pid + '/react', {emoji});
+        if (Array.isArray(res.reactions)) {
+            post.reactions = res.reactions;
+            patchPostReactions(post);
+        }
+        saveFeed(s.cid, s.posts, s.more);
+    } catch (err) {
+        post.reactions = prev;
+        patchPostReactions(post);
+        throw err;
+    } finally {
+        reactInflight.delete(key);
+    }
+}
+
+function coverModalHtml(state) {
+    const ch = state.detail?.channels?.find(c => c.id === state.cid);
+    const activeUrl = resolveChannelCover(state, ch);
+    const isHomeChan = ch && state.detail?.space && ch.name === state.detail.space.name;
+    const resetBtn = ch?.cover
+        ? button('reset-channel-cover', '恢复社区默认', null, 'outline')
+        : '';
+    const presetCards = COVER_PRESETS.map(p =>
+        '<button type="button" class="cover-preset-card' + (activeUrl === p.url ? ' is-selected' : '') +
+        '" data-act="pick-cover-preset" data-url="' + esc(p.url) + '" aria-pressed="' + (activeUrl === p.url) + '">' +
+        '<img src="' + esc(p.url) + '" alt="' + esc(p.name) + '">' +
+        '<span class="cover-preset-meta"><b>' + esc(p.name) + '</b><small>' + esc(p.desc) + '</small></span></button>'
+    ).join('');
+    return '<div class="cover-preview-box"><img src="' + esc(activeUrl) + '" alt="当前封面预览"></div>' +
+        '<div class="cover-upload-row"><div class="cover-upload-actions">' +
+        button('upload-cover', '上传自定义图片', 'image', 'primary') + resetBtn +
+        '</div><label class="cover-scope-opt"><input type="checkbox" id="cover-apply-space"' + (isHomeChan ? ' checked' : '') + '> 同时设为整个社区默认封面</label></div>' +
+        '<h4 class="cover-section-title">选择默认封面图库（建议横幅比例约 5:1，支持 PNG / JPG / WebP / GIF）</h4>' +
+        '<div class="cover-preset-grid">' + presetCards + '</div>';
+}
+
 async function perform(el) {
     const id = Number(el.dataset.id);
     switch (el.dataset.act) {
@@ -454,10 +1193,111 @@ async function perform(el) {
         if (narrow.matches) { document.body.classList.add('nav-open'); syncNav(); side.querySelector('button')?.focus(); }
         else { collapsed = !collapsed; syncNav(); }
         break;
+    case 'tab': await switchTab(el.dataset.tab); break;
+    case 'media-scope':
+        s.mediaScope = el.dataset.scope === 'channel' ? 'channel' : 'space';
+        await loadMedia(++version);
+        break;
+    case 'media-order':
+        s.mediaOrder = s.mediaOrder === 'asc' ? 'desc' : 'asc';
+        await loadMedia(++version);
+        break;
+    case 'pick-upload':
+        promptUpload(el.dataset.kind || 'file', s.tab === 'posts');
+        break;
+    case 'compose-attach':
+        hiddenUpload.accept = '.png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.7z,.rar,.py,.r,.ipynb,.tex,.bib,.mp3,.mp4,.wav';
+        uploadHandler = files => uploadIntoComposer(files);
+        hiddenUpload.click();
+        break;
+    case 'rm-attach':
+        queuedAttachments = queuedAttachments.filter(a => a.id !== id);
+        renderQueuedAttachments();
+        break;
+    case 'open-photo': openLightbox(id); break;
+    case 'open-chat-photo':
+        lightboxList = [{id: 0, url: el.dataset.url, name: el.dataset.name || 'image', size: 0, created: 0}];
+        lightboxIndex = 0;
+        modal(el.dataset.name || '图片', renderLightboxBody(), 'lightbox');
+        break;
+    case 'lb-prev': stepLightbox(-1); break;
+    case 'lb-next': stepLightbox(1); break;
+    case 'jump-post': {
+        const targetCid = Number(el.dataset.cid) || s.cid;
+        if (dlg.open) dlg.close();
+        await go('space/' + s.sid + '/' + targetCid);
+        const card = main.querySelector('[data-post="' + id + '"]');
+        if (card) {
+            card.scrollIntoView({behavior: 'smooth', block: 'center'});
+            card.classList.add('post-flash');
+            setTimeout(() => card.classList.remove('post-flash'), 1600);
+        }
+        break;
+    }
+    case 'jump-search-post': {
+        const sid = Number(el.dataset.sid) || s.sid;
+        const cid = Number(el.dataset.cid) || s.cid;
+        if (dlg.open) dlg.close();
+        await go('space/' + sid + '/' + cid);
+        const card = main.querySelector('[data-post="' + id + '"]');
+        if (card) {
+            card.scrollIntoView({behavior: 'smooth', block: 'center'});
+            card.classList.add('post-flash');
+            setTimeout(() => card.classList.remove('post-flash'), 1600);
+        }
+        break;
+    }
+    case 'open-react': openReactPopover(el, id); break;
+    case 'pick-react': {
+        const pid = reactTargetPost;
+        const emoji = el.dataset.emoji;
+        closeReactPopover();
+        return memberAction(() => toggleReaction(pid, emoji));
+    }
+    case 'more-react': {
+        const pid = reactTargetPost;
+        const anchor = reactAnchor;
+        closeReactPopover();
+        return memberAction(async () => {
+            const mod = await ensureEmoji();
+            mod.openPicker(anchor || main, slug => toggleReaction(pid, slug).catch(errorText));
+        });
+    }
+    case 'react':
+        return memberAction(() => toggleReaction(id, el.dataset.emoji));
     case 'more': openCommands(el, s); break;
     case 'preferences': preferences(); break;
     case 'chat-members':
-        modal(t('聊天成员'), '<div class="member-list">' + s.chatMembers.map(m => '<div class="member">' + avatar(m.name) + '<div><b>' + esc(m.name) + '</b><small>@' + esc(m.handle) + '</small></div></div>').join('') + '</div>');
+        modal(t('聊天成员'), '<div class="member-list">' + s.chatMembers.map(m => '<div class="member">' + avatar(m.name, m.id, m.avatar, m.presence) + '<div><b>' + esc(m.name) + '</b><small>@' + esc(m.handle) + '</small></div></div>').join('') + '</div>');
+        break;
+    case 'pin-room': {
+        const res = await api('rooms/' + s.rid + '/pin', {});
+        await refresh({mode: 'chat', rid: s.rid});
+        toast(res.pinned ? '已置顶会话' : '已取消置顶');
+        break;
+    }
+    case 'quote-msg': {
+        const msg = s.messages.find(m => m.id === id);
+        if (msg) {
+            s.replyQuote = {id: msg.id, name: msg.name, body: msg.body};
+            draw();
+            $('#send-message textarea')?.focus();
+        }
+        break;
+    }
+    case 'clear-quote':
+        s.replyQuote = null;
+        draw();
+        break;
+    case 'chat-upload':
+        hiddenUpload.accept = '.png,.jpg,.jpeg,.webp,.gif,.pdf,.txt,.md,.csv,.json,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.zip,.7z,.rar,.py,.r,.ipynb,.tex,.bib,.mp3,.mp4,.wav';
+        uploadHandler = async files => {
+            toast(t('正在上传…'));
+            await uploadFiles(s.rid, files, 'rooms/');
+            await syncNow();
+            toast(t('已上传'));
+        };
+        hiddenUpload.click();
         break;
     case 'retry': await refresh(); break;
     case 'close-nav': closeNav(); break;
@@ -467,9 +1307,24 @@ async function perform(el) {
     case 'register': auth('register'); break;
     case 'close': closeModal(); break;
     case 'account':
-        modal(s.home.user.name, '<p class="hint">' + t('Yangteams 账号') + ' @' + esc(s.home.user.handle) + '</p>' + button('logout', t('退出登录'), 'join', 'outline'));
+        modal(t('个人资料与状态'), accountModalHtml(s.home.user));
+        break;
+    case 'pick-avatar':
+        hiddenUpload.accept = 'image/png,image/jpeg,image/webp,image/gif';
+        uploadHandler = async files => {
+            const fd = new FormData();
+            fd.append('file', files[0]);
+            toast(t('正在上传…'));
+            const res = await uploadMultipart('account/avatar', fd);
+            s.home.user.avatar = res.avatar;
+            navigation(s, true);
+            if (dlg.open) modal(t('个人资料与状态'), accountModalHtml(s.home.user));
+            toast(t('资料已更新'));
+        };
+        hiddenUpload.click();
         break;
     case 'logout':
+        cleanupMeetingClient();
         await api('auth/logout', {});
         clearSessionCache();
         resume = null;
@@ -478,11 +1333,114 @@ async function perform(el) {
         await refresh({mode: 'space'});
         break;
     case 'space-actions': closeNav(); spaceActions(); break;
+    case 'teams-import':
+        return requireUser(() => {
+            stagedTeamsFile = null;
+            modal(t('导入 Teams 历史数据'), teamsImportModalHtml(s));
+        });
+    case 'preview-import': {
+        const input = $('#teams-archive-input');
+        const file = input?.files?.[0] || stagedTeamsFile;
+        const errEl = dlg.querySelector('.err');
+        if (errEl) errEl.textContent = '';
+        if (!file) {
+            if (errEl) errEl.textContent = '请先选择 .tar、.zip 或 messages.json 导出文件。';
+            return;
+        }
+        stagedTeamsFile = file;
+        const fd = new FormData();
+        fd.append('file', file);
+        const res = await uploadMultipart('import/teams/preview', fd);
+        const slot = $('#import-preview-slot');
+        if (slot) slot.innerHTML = teamsImportPreviewHtml(s, res.report);
+        break;
+    }
     case 'new-space':
         return requireUser(() => form(t('创建私密社区'), 'new-space',
             control(t('社区名称'), 'name', {max: 45}) +
             control(t('社区介绍'), 'description', {area: true, optional: true, max: 240}),
             t('创建社区')));
+    case 'edit-space':
+        return requireUser(() => form(t('编辑社区设置'), 'edit-space',
+            control(t('社区名称'), 'name', {max: 45, value: s.detail.space.name}) +
+            control(t('社区介绍'), 'description', {area: true, optional: true, max: 240, value: s.detail.space.description || ''}),
+            t('保存个人资料')));
+    case 'reset-invite': {
+        const res = await api('spaces/' + s.sid + '/settings', {reset_invite: true});
+        s.detail.space.invite = res.invite;
+        saveSpace(s.sid, s.detail);
+        toast(t('邀请码已重置'));
+        modal(t('邀请成员'), '<p class="hint">' + t('将下方邀请码发给对方，对方登录后可从「创建或加入社区」输入此码。') + '</p><label class="field">' + t('社区邀请码') + '<input readonly value="' + esc(res.invite) + '"></label>' + button('copy', t('复制邀请码'), null, 'primary'));
+        break;
+    }
+    case 'member-role': {
+        await api('spaces/' + s.sid + '/members/' + id, {role: el.dataset.role});
+        cache.spaces.delete(s.sid);
+        await openMembers();
+        toast(t('资料已更新'));
+        break;
+    }
+    case 'kick-member': {
+        await api('spaces/' + s.sid + '/members/' + id, {remove: true});
+        cache.spaces.delete(s.sid);
+        await openMembers();
+        break;
+    }
+    case 'edit-cover':
+        return requireUser(() => modal('更换频道顶部封面', coverModalHtml(s), 'cover-dialog'));
+    case 'pick-cover-preset': {
+        const applySpace = Boolean($('#cover-apply-space')?.checked);
+        const res = await api('channels/' + s.cid + '/cover', {cover: el.dataset.url, apply_space: applySpace});
+        const ch = s.detail?.channels?.find(c => c.id === s.cid);
+        if (ch) ch.cover = res.cover;
+        if (s.detail?.space) s.detail.space.cover = res.space_cover;
+        saveSpace(s.sid, s.detail);
+        draw();
+        if (dlg.open) modal('更换频道顶部封面', coverModalHtml(s), 'cover-dialog');
+        toast('顶部封面已更新');
+        break;
+    }
+    case 'reset-channel-cover': {
+        const res = await api('channels/' + s.cid + '/cover', {cover: '', apply_space: false});
+        const ch = s.detail?.channels?.find(c => c.id === s.cid);
+        if (ch) ch.cover = '';
+        if (s.detail?.space) s.detail.space.cover = res.space_cover;
+        saveSpace(s.sid, s.detail);
+        draw();
+        if (dlg.open) modal('更换频道顶部封面', coverModalHtml(s), 'cover-dialog');
+        toast('已恢复社区默认封面');
+        break;
+    }
+    case 'upload-cover':
+        hiddenUpload.accept = 'image/png,image/jpeg,image/webp,image/gif';
+        uploadHandler = async files => {
+            const applySpace = Boolean($('#cover-apply-space')?.checked);
+            const fd = new FormData();
+            fd.append('file', files[0]);
+            if (applySpace) fd.append('apply_space', '1');
+            toast(t('正在上传…'));
+            const res = await uploadMultipart('channels/' + s.cid + '/cover/upload', fd);
+            const ch = s.detail?.channels?.find(c => c.id === s.cid);
+            if (ch) ch.cover = res.cover;
+            if (s.detail?.space) s.detail.space.cover = res.space_cover;
+            saveSpace(s.sid, s.detail);
+            draw();
+            if (dlg.open) modal('更换频道顶部封面', coverModalHtml(s), 'cover-dialog');
+            toast('自定义封面已上传');
+        };
+        hiddenUpload.click();
+        break;
+    case 'rename-channel': {
+        const cur = s.detail?.channels?.find(c => c.id === s.cid);
+        form(t('重命名频道'), 'rename-channel',
+            control(t('频道名称'), 'name', {max: 40, value: cur?.name || ''}) +
+            control('频道表情或图标（可选）', 'icon', {optional: true, max: 120, value: cur?.icon || '', hint: '例如：🧐、💦、📚，留空则显示 #'}),
+            t('重命名频道'));
+        break;
+    }
+    case 'delete-channel':
+        form(t('删除当前频道'), 'delete-channel', '<p class="hint">删除后该频道下的帖子与笔记将被清理，社区已归档的独立文件仍会保留。</p>', t('删除当前频道'));
+        break;
     case 'join-code':
         return requireUser(() => form(t('使用邀请码加入'), 'join-code', control(t('社区邀请码'), 'code'), t('加入社区')));
     case 'join-current':
@@ -490,7 +1448,10 @@ async function perform(el) {
     case 'join-reply':
         return memberAction(() => thread(id));
     case 'new-channel':
-        form(t('添加频道'), 'new-channel', control(t('频道名称'), 'name', {max: 40}), t('添加频道'));
+        form(t('添加频道'), 'new-channel',
+            control(t('频道名称'), 'name', {max: 40}) +
+            control('频道表情或图标（可选）', 'icon', {optional: true, max: 120, hint: '例如：🧐、💦、📚，留空则显示 #'}),
+            t('添加频道'));
         break;
     case 'invite':
         modal(t('邀请成员'), '<p class="hint">' + t('将下方邀请码发给对方，对方登录后可从「创建或加入社区」输入此码。') + '</p><label class="field">' + t('社区邀请码') + '<input readonly value="' + esc(s.detail.space.invite) + '"></label>' + button('copy', t('复制邀请码'), null, 'primary'));
@@ -502,18 +1463,208 @@ async function perform(el) {
         catch { toast(t('已选中邀请码，可手动复制。')); }
         break;
     }
-    case 'space-mode': case 'open-space': return go('space/' + (id || s.sid) + (id ? '' : '/' + s.cid));
-    case 'channel': return go('space/' + s.sid + '/' + id);
+    case 'activity-mode': return go('activity');
+    case 'calendar-mode': return go('calendar');
+    case 'meet-mode': return go('meet');
+    case 'people-mode': return go('people');
+    case 'space-mode':
+        return go('space/' + s.sid + '/' + s.cid);
+    case 'open-space':
+        return go('space/' + (id || s.sid));
+    case 'channel': return go('space/' + s.sid + '/' + id + (s.tab !== 'posts' ? '/' + s.tab : ''));
     case 'chat-mode': case 'room': return go('chat/' + (id || s.rid));
     case 'new-chat': closeNav(); return newChat();
     case 'contact': return newChat(el.dataset.handle);
     case 'members': await openMembers(); break;
     case 'modules':
-        modal(t('预留模块'), '<div class="modulelist">' + reservedModules.map(m => '<p>' + esc(t(m.name)) + '<small>' + t('预留') + '</small></p>').join('') + '</div>');
+        modal(t('预留模块'), '<div class="modulelist">' + reservedModules.map(m => '<p>' + esc(t(m.name)) + '<small>' + t(m.active ? '已启用' : '预留') + '</small></p>').join('') + '</div>');
         break;
     case 'about': modal(t('社区资料'), communityPanel(s)); break;
     case 'announce': return compose(true);
     case 'compose': return compose();
+    case 'new-poll': return openPollComposer();
+    case 'vote-poll':
+        return memberAction(async () => {
+            const pollId = Number(el.dataset.poll);
+            const optId = Number(el.dataset.opt);
+            const res = await api('polls/' + pollId + '/vote', {option_id: optId});
+            const post = s.posts.find(p => p.poll?.id === pollId);
+            if (post && res.poll) {
+                post.poll = res.poll;
+                saveFeed(s.cid, s.posts, s.more);
+                const box = main.querySelector('[data-poll-box="' + pollId + '"]');
+                if (box) box.outerHTML = renderPollCard(res.poll);
+            }
+        });
+    case 'post-mod': {
+        const post = s.posts.find(p => p.id === id);
+        if (!post) return;
+        modTargetPost = id;
+        const uid = s.home.user?.id || 0;
+        const role = s.detail?.space?.owner === uid && uid ? 'owner' : (s.detail?.space?.role || '');
+        const isAdmin = role === 'owner' || role === 'admin';
+        modal('帖子管理', '<div class="choices">' +
+            (isAdmin ? button('pin-post', post.pinned ? t('取消置顶') : t('置顶帖子'), 'pin', 'choice', 'data-id="' + id + '"') : '') +
+            button('edit-post', t('编辑帖子'), 'edit', 'choice', 'data-id="' + id + '"') +
+            button('del-post', t('删除帖子'), 'trash', 'choice', 'data-id="' + id + '"') +
+            '</div>');
+        break;
+    }
+    case 'pin-post': {
+        const post = s.posts.find(p => p.id === id);
+        if (!post) return;
+        await api('posts/' + id + '/manage', {action: post.pinned ? 'unpin' : 'pin'});
+        if (dlg.open) dlg.close();
+        await updateFeed();
+        break;
+    }
+    case 'edit-post': {
+        const post = s.posts.find(p => p.id === id);
+        if (!post) return;
+        modTargetPost = id;
+        modal(t('编辑帖子'), '<form data-form="edit-post">' +
+            '<label class="field">' + t('标题') + '<input name="title" maxlength="120" ' + (post.kind === 'announcement' ? 'required ' : '') + 'value="' + esc(post.title || '') + '"></label>' +
+            '<label class="field">' + t('正文') + '<textarea name="body" rows="5" maxlength="6000" required>' + esc(post.body || '') + '</textarea></label>' +
+            '<p class="err" role="alert"></p><div class="formfoot"><button type="submit" class="primary">' + t('发布') + '</button></div></form>');
+        break;
+    }
+    case 'del-post': {
+        await api('posts/' + id + '/manage', {action: 'delete'});
+        s.posts = s.posts.filter(p => p.id !== id);
+        saveFeed(s.cid, s.posts, s.more);
+        if (dlg.open) dlg.close();
+        draw();
+        break;
+    }
+    case 'edit-wiki':
+        return memberAction(() => {
+            s.editingWiki = true;
+            draw();
+        });
+    case 'cancel-wiki':
+        s.editingWiki = false;
+        draw();
+        break;
+    case 'task-status':
+        return memberAction(async () => {
+            await api('tasks/' + id, {status: el.dataset.next});
+            await loadTasks(++version);
+        });
+    case 'task-del':
+        return memberAction(async () => {
+            await api('tasks/' + id, {delete: true});
+            await loadTasks(++version);
+        });
+    case 'space-events': await openSpaceEventsDrawer(); break;
+    case 'new-event': openEventComposer(); break;
+    case 'rsvp':
+        return requireUser(async () => {
+            await api('events/' + id + '/rsvp', {status: el.dataset.status});
+            if (dlg.open) await openSpaceEventsDrawer();
+            if (s.mode === 'calendar') await loadCalendar(++version);
+        });
+    case 'cal-prev':
+        s.calMonth = new Date(s.calMonth.getFullYear(), s.calMonth.getMonth() - 1, 1);
+        draw();
+        break;
+    case 'cal-next':
+        s.calMonth = new Date(s.calMonth.getFullYear(), s.calMonth.getMonth() + 1, 1);
+        draw();
+        break;
+    case 'notif-filter':
+        s.notifUnreadOnly = el.dataset.unread === '1';
+        await loadNotifications(++version);
+        break;
+    case 'read-all-notif': {
+        const res = await api('notifications/read', {all: true});
+        s.home.unread_notifications = res.unread_count;
+        await loadNotifications(++version);
+        break;
+    }
+    case 'open-notif': {
+        const res = await api('notifications/read', {id});
+        s.home.unread_notifications = res.unread_count;
+        const sid = Number(el.dataset.sid) || 0;
+        const cid = Number(el.dataset.cid) || 0;
+        const pid = Number(el.dataset.post) || 0;
+        const rid = Number(el.dataset.rid) || 0;
+        if (rid) return go('chat/' + rid);
+        if (sid && cid) {
+            await go('space/' + sid + '/' + cid);
+            if (pid) {
+                const card = main.querySelector('[data-post="' + pid + '"]');
+                if (card) {
+                    card.scrollIntoView({behavior: 'smooth', block: 'center'});
+                    card.classList.add('post-flash');
+                    setTimeout(() => card.classList.remove('post-flash'), 1600);
+                }
+            }
+        } else {
+            await loadNotifications(++version);
+        }
+        break;
+    }
+    case 'start-meet-modal':
+        return requireUser(() => form(t('发起即时会议'), 'create-meet',
+            control('会议主题', 'title', {optional: true, max: 80, hint: '例如：周五课题组例会'}),
+            t('发起即时会议')));
+    case 'join-meet':
+        return joinMeeting(el.dataset.code);
+    case 'copy-meet': {
+        try { await navigator.clipboard.writeText(el.dataset.code || ''); toast(t('已复制会议号')); }
+        catch { toast(el.dataset.code || ''); }
+        break;
+    }
+    case 'leave-meet': await leaveMeeting(false); break;
+    case 'end-meet': await leaveMeeting(true); break;
+    case 'toggle-mic':
+        s.meetMuted = !s.meetMuted;
+        if (localStream) {
+            for (const tk of localStream.getAudioTracks()) tk.enabled = !s.meetMuted;
+        }
+        draw();
+        break;
+    case 'toggle-cam': {
+        if (s.meetVideo) {
+            s.meetVideo = false;
+            if (localStream) {
+                for (const tk of localStream.getVideoTracks()) { tk.stop(); localStream.removeTrack(tk); }
+            }
+        } else if (navigator.mediaDevices?.getUserMedia) {
+            const cam = await navigator.mediaDevices.getUserMedia({video: true});
+            const vTrack = cam.getVideoTracks()[0];
+            if (!localStream) localStream = new MediaStream();
+            localStream.addTrack(vTrack);
+            s.meetVideo = true;
+        }
+        await replaceOutgoingVideoTrack();
+        draw();
+        break;
+    }
+    case 'toggle-screen': {
+        if (s.meetScreen) {
+            s.meetScreen = false;
+            if (screenStream) {
+                for (const tk of screenStream.getTracks()) tk.stop();
+                screenStream = null;
+            }
+        } else if (navigator.mediaDevices?.getDisplayMedia) {
+            screenStream = await navigator.mediaDevices.getDisplayMedia({video: true});
+            const sTrack = screenStream.getVideoTracks()[0];
+            if (sTrack) {
+                sTrack.onended = () => {
+                    s.meetScreen = false;
+                    screenStream = null;
+                    replaceOutgoingVideoTrack();
+                    if (s.mode === 'meet') draw();
+                };
+            }
+            s.meetScreen = true;
+        }
+        await replaceOutgoingVideoTrack();
+        draw();
+        break;
+    }
     case 'like': return memberAction(() => toggleLike(id));
     case 'replies': return thread(id);
     case 'older-posts': {
@@ -526,7 +1677,7 @@ async function perform(el) {
             const stream = main.querySelector('.stream');
             const moreBtn = stream?.querySelector('[data-act="older-posts"]');
             if (stream && moreBtn) {
-                moreBtn.insertAdjacentHTML('beforebegin', batch.items.map(renderPost).join(''));
+                moreBtn.insertAdjacentHTML('beforebegin', batch.items.map(p => renderPost(p, s)).join(''));
                 if (!batch.more) moreBtn.remove();
             } else {
                 draw();
@@ -564,7 +1715,7 @@ document.addEventListener('click', async e => {
     const el = e.target.closest('[data-act]');
     if (!el || el.disabled || pendingActions.has(el)) return;
     if (el.closest('#commands')) closeCommands(true);
-    if (el.dataset.act === 'like') {
+    if (['like', 'react', 'pick-react', 'open-react', 'pick-upload', 'compose-attach', 'pick-avatar', 'upload-cover', 'chat-upload', 'vote-poll'].includes(el.dataset.act)) {
         try { await perform(el); } catch (err) { errorText(err); }
         return;
     }
@@ -572,7 +1723,7 @@ document.addEventListener('click', async e => {
     try { await perform(el); } catch (err) { errorText(err); } finally { pendingActions.delete(el); }
 });
 
-// Intent prefetching on hover / focus (65ms debounce, Teams-style pre-warming)
+// Intent prefetching on hover / focus
 let prefetchTimer = 0;
 function schedulePrefetch(target) {
     clearTimeout(prefetchTimer);
@@ -608,13 +1759,19 @@ async function sendChatMessage(f) {
     const raw = area.value;
     if (!raw.trim()) return;
     const rid = s.rid;
+    const quote = s.replyQuote;
+    s.replyQuote = null;
+    if (quote) $('.quote-banner')?.remove();
     const tempId = 'temp-' + (++tempSeq);
     const optimistic = {
         tempId,
         room: rid,
         user: s.home.user?.id || 0,
         name: s.home.user?.name || '',
+        avatar: s.home.user?.avatar || '',
+        presence: s.home.user?.presence || 'online',
         body: raw.trim(),
+        quote: quote ? {id: quote.id, name: quote.name, body: quote.body} : null,
         created: Math.floor(Date.now() / 1000),
         pending: true
     };
@@ -627,13 +1784,14 @@ async function sendChatMessage(f) {
         box.scrollTop = box.scrollHeight;
     }
     try {
-        const res = await api('rooms/' + rid + '/messages', {body: raw});
+        const res = await api('rooms/' + rid + '/messages', {body: raw, reply_to: quote?.id || 0});
         const confirmed = res.item || {
             id: res.id,
             room: rid,
             user: optimistic.user,
             name: optimistic.name,
             body: optimistic.body,
+            quote: optimistic.quote,
             created: optimistic.created
         };
         if (s.rid === rid) {
@@ -670,12 +1828,77 @@ async function handleForm(kind, data, f) {
         if (next) await next();
         break;
     }
+    case 'profile': {
+        const res = await api('account/profile', data);
+        s.home.user = res.user;
+        dlg.close();
+        draw(true);
+        toast(t('资料已更新'));
+        break;
+    }
+    case 'password': {
+        await api('account/password', data);
+        f.reset();
+        toast(t('密码已更新'));
+        break;
+    }
+    case 'teams-import': {
+        const file = $('#teams-archive-input')?.files?.[0] || stagedTeamsFile;
+        if (!file) throw Error('请选择导出文件。');
+        const fd = new FormData();
+        fd.append('file', file);
+        fd.append('target_sid', data.target_sid || '0');
+        fd.append('space_name', data.space_name || 'Teams 历史归档');
+        const res = await uploadMultipart('import/teams/execute', fd);
+        const targetSid = res.result.space_id;
+        cache.spaces.delete(targetSid);
+        invalidateMedia(targetSid);
+        dlg.close();
+        toast(t('导入完成！'));
+        if (location.hash !== '#space/' + targetSid) history.pushState(null, '', '#space/' + targetSid);
+        await refresh({mode: 'space', sid: targetSid});
+        break;
+    }
     case 'new-space': {
         const result = await api('spaces', data);
         cache.spaces.delete(result.id);
         if (dlg.open) dlg.close();
         if (location.hash !== '#space/' + result.id) history.pushState(null, '', '#space/' + result.id);
         await refresh({mode: 'space', sid: result.id});
+        break;
+    }
+    case 'edit-space': {
+        const res = await api('spaces/' + s.sid + '/settings', data);
+        if (s.detail?.space) {
+            s.detail.space.name = res.name;
+            s.detail.space.description = res.description;
+            saveSpace(s.sid, s.detail);
+        }
+        const spItem = s.home.spaces.find(x => x.id === s.sid);
+        if (spItem) spItem.name = res.name;
+        dlg.close();
+        draw(true);
+        toast(t('资料已更新'));
+        break;
+    }
+    case 'rename-channel': {
+        const res = await api('channels/' + s.cid + '/manage', {action: 'rename', name: data.name, icon: data.icon || ''});
+        const ch = s.detail?.channels?.find(c => c.id === s.cid);
+        if (ch) {
+            ch.name = res.name;
+            ch.icon = res.icon || '';
+        }
+        if (s.detail) saveSpace(s.sid, s.detail);
+        dlg.close();
+        draw(true);
+        break;
+    }
+    case 'delete-channel': {
+        const res = await api('channels/' + s.cid + '/manage', {action: 'delete'});
+        cache.spaces.delete(s.sid);
+        cache.feeds.delete(s.cid);
+        dlg.close();
+        await refresh({mode: 'space', sid: s.sid, cid: res.fallback_cid});
         break;
     }
     case 'join-code': {
@@ -695,7 +1918,7 @@ async function handleForm(kind, data, f) {
         dlg.close();
         const next = resume;
         resume = null;
-        refresh({mode: 'space', sid: s.sid, cid: s.cid}).catch(() => {});
+        refresh({mode: 'space', sid: s.sid, cid: s.cid, tab: s.tab}).catch(() => {});
         if (next) await next();
         break;
     }
@@ -712,10 +1935,18 @@ async function handleForm(kind, data, f) {
         break;
     }
     case 'compose': {
-        const res = await api('channels/' + s.cid + '/posts', data);
+        const payload = {...data, attachment_ids: queuedAttachments.map(a => a.id)};
+        const res = await api('channels/' + s.cid + '/posts', payload);
+        queuedAttachments = [];
+        invalidateMedia(s.sid);
         dlg.close();
+        s.tab = 'posts';
         if (res.item) {
-            if (!s.posts.some(p => p.id === res.item.id)) s.posts.unshift(res.item);
+            if (!s.posts.some(p => p.id === res.item.id)) {
+                const firstUnpinned = s.posts.findIndex(p => !p.pinned);
+                if (firstUnpinned < 0) s.posts.push(res.item);
+                else s.posts.splice(firstUnpinned, 0, res.item);
+            }
             saveFeed(s.cid, s.posts, s.more);
             draw();
             persistBootSnapshot(s);
@@ -724,6 +1955,99 @@ async function handleForm(kind, data, f) {
         }
         main.scrollTop = 0;
         toast(t('已发布'));
+        break;
+    }
+    case 'new-poll': {
+        const options = (data.options_raw || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+        const res = await api('channels/' + s.cid + '/polls', {
+            question: data.question,
+            body: data.body || '',
+            options,
+            multi: Boolean(data.multi)
+        });
+        dlg.close();
+        s.tab = 'posts';
+        if (res.item) {
+            const firstUnpinned = s.posts.findIndex(p => !p.pinned);
+            if (firstUnpinned < 0) s.posts.push(res.item);
+            else s.posts.splice(firstUnpinned, 0, res.item);
+            saveFeed(s.cid, s.posts, s.more);
+            draw();
+        } else {
+            await updateFeed();
+        }
+        toast(t('已发布'));
+        break;
+    }
+    case 'edit-post': {
+        const pid = modTargetPost;
+        const res = await api('posts/' + pid + '/manage', {action: 'edit', title: data.title || '', body: data.body});
+        const post = s.posts.find(p => p.id === pid);
+        if (post) {
+            post.title = res.title;
+            post.body = res.body;
+            post.edited = res.edited;
+            post.link_card = res.link_card;
+            saveFeed(s.cid, s.posts, s.more);
+        }
+        dlg.close();
+        draw();
+        break;
+    }
+    case 'save-wiki': {
+        const res = await api('channels/' + s.cid + '/wiki', data);
+        s.wikiPage = res.page;
+        s.editingWiki = false;
+        draw();
+        toast(t('保存笔记'));
+        break;
+    }
+    case 'new-task': {
+        const dueTs = data.due_date ? Math.floor(new Date(data.due_date + 'T23:59:59').getTime() / 1000) : 0;
+        await api('channels/' + s.cid + '/tasks', {
+            title: data.title,
+            assignee: Number(data.assignee) || 0,
+            due_ts: dueTs
+        });
+        f.reset();
+        await loadTasks(++version);
+        break;
+    }
+    case 'new-event': {
+        const startTs = data.start_dt ? Math.floor(new Date(data.start_dt).getTime() / 1000) : Math.floor(Date.now() / 1000) + 3600;
+        await api('events', {
+            space: Number(data.space) || 0,
+            channel: Number(data.channel) || 0,
+            title: data.title,
+            location: data.location || '',
+            description: data.description || '',
+            start_ts: startTs,
+            end_ts: startTs + 5400
+        });
+        dlg.close();
+        if (s.mode === 'calendar') {
+            await loadCalendar(++version);
+        } else if (s.mode === 'space' && s.detail) {
+            s.detail.upcoming_events = (Number(s.detail.upcoming_events) || 0) + 1;
+            draw();
+            await openSpaceEventsDrawer();
+        }
+        break;
+    }
+    case 'create-meet': {
+        const res = await api('meetings', {title: data.title || ''});
+        dlg.close();
+        await joinMeeting(res.meeting.code);
+        break;
+    }
+    case 'join-meet-code': {
+        await joinMeeting(data.code);
+        break;
+    }
+    case 'meet-chat': {
+        const text = (data.body || '').trim();
+        f.reset();
+        if (text) await syncMeetingRoom(text);
         break;
     }
     case 'reply': {
@@ -739,6 +2063,7 @@ async function handleForm(kind, data, f) {
             if (listBox) listBox.innerHTML = renderThreadItems(nextItems);
             if (post) {
                 post.replies = typeof res.replies === 'number' ? res.replies : nextItems.length;
+                post.recent_replies = nextItems.slice(-2);
                 patchPostActions(post);
                 saveFeed(s.cid, s.posts, s.more);
             }
@@ -770,8 +2095,8 @@ document.addEventListener('submit', async e => {
         return;
     }
     const b = f.querySelector('[type=submit], button.primary');
-    if (b.disabled) return;
-    b.disabled = true;
+    if (b?.disabled) return;
+    if (b) b.disabled = true;
     try {
         const data = Object.fromEntries(new FormData(f));
         await handleForm(f.dataset.form, data, f);
@@ -780,11 +2105,32 @@ document.addEventListener('submit', async e => {
         if (status) status.textContent = err.message;
         else errorText(err);
     } finally {
-        b.disabled = false;
+        if (b) b.disabled = false;
     }
 });
 
 document.addEventListener('keydown', e => {
+    if (!reactBar.hidden && e.key === 'Escape') {
+        e.preventDefault();
+        closeReactPopover(true);
+        return;
+    }
+    if (dlg.open && dlg.classList.contains('lightbox') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        e.preventDefault();
+        stepLightbox(e.key === 'ArrowRight' ? 1 : -1);
+        return;
+    }
+    const tabBtn = e.target.closest?.('.head-tabs [role=tab]');
+    if (tabBtn && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+        e.preventDefault();
+        const tabs = [...tabBtn.parentElement.querySelectorAll('[role=tab]')];
+        const nextIdx = (tabs.indexOf(tabBtn) + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+        const nextEl = tabs[nextIdx];
+        switchTab(nextEl.dataset.tab).then(() => {
+            main.querySelector('.head-tabs [data-tab="' + nextEl.dataset.tab + '"]')?.focus();
+        });
+        return;
+    }
     if (document.querySelector('.emoji-picker[open]')) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && !dlg.open) {
         e.preventDefault();
@@ -812,7 +2158,8 @@ async function syncNow() {
             await refresh();
             return;
         }
-        const roomsChanged = JSON.stringify(data.home.rooms) !== JSON.stringify(s.home.rooms);
+        const roomsChanged = JSON.stringify(data.home.rooms) !== JSON.stringify(s.home.rooms) ||
+            data.home.unread_notifications !== s.home.unread_notifications;
         if (roomsChanged) {
             s.home = data.home;
             navigation(s);
@@ -845,17 +2192,18 @@ async function syncNow() {
         return;
     }
 
-    if (s.mode === 'space' && s.detail && s.cid) {
+    if (s.mode === 'space' && s.tab === 'posts' && s.detail && s.cid) {
         const cid = s.cid;
-        const topId = s.posts[0]?.id || 0;
+        const topId = s.posts.reduce((mx, p) => Math.max(mx, p.id || 0), 0);
         const data = await api('sync?mode=space&cid=' + cid + '&after=' + topId);
-        if (stamp !== version || s.mode !== 'space' || s.cid !== cid) return;
+        if (stamp !== version || s.mode !== 'space' || s.cid !== cid || s.tab !== 'posts') return;
         if ((data.home.user?.id || 0) !== (s.home.user?.id || 0)) {
             clearSessionCache();
             await refresh();
             return;
         }
-        if (JSON.stringify(data.home.spaces) !== JSON.stringify(s.home.spaces)) {
+        if (JSON.stringify(data.home.spaces) !== JSON.stringify(s.home.spaces) ||
+            data.home.unread_notifications !== s.home.unread_notifications) {
             s.home = data.home;
             navigation(s);
         }
@@ -870,23 +2218,25 @@ async function syncNow() {
         if (data.added?.length) {
             const freshPosts = data.added.filter(p => !s.posts.some(x => x.id === p.id));
             if (freshPosts.length) {
-                s.posts.unshift(...freshPosts);
-                const stream = main.querySelector('.stream');
-                if (stream && !stream.querySelector('.blank')) {
-                    stream.insertAdjacentHTML('afterbegin', freshPosts.map(renderPost).join(''));
-                } else {
-                    draw();
-                }
+                s.posts.push(...freshPosts);
+                s.posts.sort((a, b) => (Number(b.pinned) || 0) - (Number(a.pinned) || 0) || b.id - a.id);
+                invalidateMedia(s.sid);
+                draw();
             }
         }
         if (data.stats?.length) {
             for (const stat of data.stats) {
                 const post = s.posts.find(p => p.id === stat.id);
-                if (post && (post.likes !== stat.likes || post.replies !== stat.replies || Boolean(post.liked) !== Boolean(stat.liked))) {
+                if (!post) continue;
+                if (post.likes !== stat.likes || post.replies !== stat.replies || Boolean(post.liked) !== Boolean(stat.liked)) {
                     post.likes = stat.likes;
                     post.replies = stat.replies;
                     post.liked = stat.liked;
                     patchPostActions(post);
+                }
+                if (stat.reactions && JSON.stringify(post.reactions || []) !== JSON.stringify(stat.reactions)) {
+                    post.reactions = stat.reactions;
+                    patchPostReactions(post);
                 }
             }
         }
@@ -903,7 +2253,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 setInterval(async () => {
-    if (polling || document.hidden || dlg.open || $('.emoji-picker[open]') || !$('#commands').hidden || document.body.classList.contains('nav-open')) return;
+    if (polling || document.hidden || dlg.open || !reactBar.hidden || $('.emoji-picker[open]') || !$('#commands').hidden || document.body.classList.contains('nav-open')) return;
     if (Date.now() < nextPoll) return;
     const idleMs = Date.now() - lastActiveAt;
     const baseInterval = s.mode === 'chat' ? 2200 : (s.home.user ? 4400 : 30000);
@@ -953,6 +2303,10 @@ applyLanguage();
 syncNav();
 
 document.addEventListener('change', event => {
+    if (event.target.id === 'teams-archive-input') {
+        stagedTeamsFile = event.target.files?.[0] || null;
+        return;
+    }
     if (event.target.id === 'sidebar-width') {
         event.target.value = setSidebarWidth(event.target.valueAsNumber);
         return;
@@ -966,7 +2320,7 @@ document.addEventListener('change', event => {
     const scroll = $('#messages')?.scrollTop;
     setLocale(event.target.value);
     applyLanguage();
-    if (s.detail || s.mode === 'chat') draw(true);
+    draw(true);
     if (scroll !== undefined && $('#messages')) $('#messages').scrollTop = scroll;
     preferences();
     $('#language').focus();
@@ -975,13 +2329,24 @@ document.addEventListener('change', event => {
 document.addEventListener('invalid', event => {
     if (event.target.validity.valueMissing) event.target.setCustomValidity(t('请填写此项。'));
 }, true);
-document.addEventListener('input', event => event.target.setCustomValidity?.(''));
+document.addEventListener('input', event => {
+    event.target.setCustomValidity?.('');
+    if (event.target.id === 'media-query') {
+        s.mediaQuery = event.target.value;
+        draw();
+    } else if (event.target.id === 'people-query') {
+        s.peopleQuery = event.target.value;
+        draw();
+    }
+});
 
-// Local-first SWR boot: instant paint from snapshot if available, then single-trip /api/bootstrap
+// Local-first SWR boot
 const initialRoute = parseHash();
-const bootSnap = readBootSnapshot(initialRoute.mode, initialRoute.sid, initialRoute.cid, initialRoute.rid);
+const bootSnap = ['space', 'chat'].includes(initialRoute.mode)
+    ? readBootSnapshot(initialRoute.mode, initialRoute.sid, initialRoute.cid, initialRoute.rid)
+    : null;
 if (bootSnap) {
-    applyBootstrap(bootSnap);
+    applyBootstrap(bootSnap, initialRoute.tab, initialRoute.mode);
     refresh(initialRoute).catch(() => {});
 } else {
     navigation(s, true);

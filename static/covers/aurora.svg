@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 260" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#cbeaf0"/>
+      <stop offset="48%" stop-color="#dce4fb"/>
+      <stop offset="100%" stop-color="#e8dcf8"/>
+    </linearGradient>
+    <linearGradient id="aurora" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#5ad2be" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#7c8beb" stop-opacity="0.5"/>
+      <stop offset="100%" stop-color="#c986e8" stop-opacity="0.52"/>
+    </linearGradient>
+  </defs>
+  <rect width="1440" height="260" fill="url(#sky)"/>
+  <!-- Aurora borealis ribbons -->
+  <path d="M-40 96 C260 12, 540 132, 860 54 C1120 -4, 1300 92, 1480 38 L1480 145 C1260 176, 1060 98, 820 142 C520 194, 240 108, -40 166 Z" fill="url(#aurora)"/>
+  <circle cx="1160" cy="62" r="28" fill="#fff9eb" opacity="0.92"/>
+  <!-- Layered misty mountain ranges -->
+  <path d="M0 206 L190 124 L360 182 L560 106 L770 178 L980 112 L1210 176 L1380 128 L1440 152 L1440 260 L0 260 Z" fill="#9fb0de" opacity="0.55"/>
+  <path d="M0 222 L140 164 L320 208 L510 142 L710 206 L915 148 L1120 204 L1310 156 L1440 192 L1440 260 L0 260 Z" fill="#7789c8" opacity="0.68"/>
+  <path d="M0 236 Q360 196 720 226 T1440 212 L1440 260 L0 260 Z" fill="#5566a8" opacity="0.78"/>
+</svg>

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 260" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#e5e8fa"/>
+      <stop offset="52%" stop-color="#f2e7f4"/>
+      <stop offset="100%" stop-color="#e5eff9"/>
+    </linearGradient>
+    <radialGradient id="orb1" cx="22%" cy="40%" r="45%">
+      <stop offset="0%" stop-color="#7b83eb" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#7b83eb" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="orb2" cx="78%" cy="60%" r="45%">
+      <stop offset="0%" stop-color="#e69cc4" stop-opacity="0.36"/>
+      <stop offset="100%" stop-color="#e69cc4" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1440" height="260" fill="url(#bg)"/>
+  <rect width="1440" height="260" fill="url(#orb1)"/>
+  <rect width="1440" height="260" fill="url(#orb2)"/>
+</svg>

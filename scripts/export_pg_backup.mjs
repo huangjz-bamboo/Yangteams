@@ -17,7 +17,11 @@ if (!dbUrl || !passphrase || passphrase.length < 12 || !outFile) {
   process.exit(1);
 }
 
-const TABLES = ['users', 'spaces', 'members', 'channels', 'posts', 'replies', 'likes', 'rooms', 'participants', 'messages'];
+const TABLES = [
+  'users', 'spaces', 'members', 'channels', 'posts', 'replies', 'likes',
+  'reactions', 'attachments', 'wiki_pages', 'polls', 'poll_options', 'poll_votes',
+  'tasks', 'events', 'event_rsvps', 'notifications', 'rooms', 'participants', 'messages', 'import_records'
+];
 const { pool } = getDatabase({ connectionString: dbUrl });
 const client = await pool.connect();
 

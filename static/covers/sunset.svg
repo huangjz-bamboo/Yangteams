@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 260" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fbe3d2"/>
+      <stop offset="50%" stop-color="#f7d8e4"/>
+      <stop offset="100%" stop-color="#e9def8"/>
+    </linearGradient>
+    <radialGradient id="sun" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fff6e0"/>
+      <stop offset="65%" stop-color="#f9be8f"/>
+      <stop offset="100%" stop-color="#f3988e" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="sh" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="8" stdDeviation="8" flood-color="#874859" flood-opacity="0.16"/>
+    </filter>
+  </defs>
+  <rect width="1440" height="260" fill="url(#bg)"/>
+  <circle cx="720" cy="148" r="145" fill="url(#sun)"/>
+  <path d="M0 184 C320 132, 580 224, 900 166 C1140 122, 1300 188, 1440 156 L1440 260 L0 260 Z" fill="#edb5c4" opacity="0.52"/>
+  <path d="M0 212 C380 176, 680 242, 1040 194 C1240 168, 1360 206, 1440 194 L1440 260 L0 260 Z" fill="#c79cd9" opacity="0.46"/>
+  <!-- Floating Lounge Chat Cards -->
+  <g transform="translate(210,58)" filter="url(#sh)">
+    <rect width="186" height="74" rx="18" fill="#ffffff" fill-opacity="0.9"/>
+    <circle cx="36" cy="37" r="16" fill="#f49b8e"/>
+    <rect x="64" y="24" width="96" height="9" rx="4.5" fill="#d99ab0"/>
+    <rect x="64" y="42" width="68" height="8" rx="4" fill="#ebd0da"/>
+  </g>
+  <g transform="translate(1035,76)" filter="url(#sh)">
+    <rect width="196" height="78" rx="18" fill="#ffffff" fill-opacity="0.9"/>
+    <circle cx="38" cy="39" r="16" fill="#a58be3"/>
+    <rect x="66" y="25" width="104" height="9" rx="4.5" fill="#a898d8"/>
+    <rect x="66" y="44" width="76" height="8" rx="4" fill="#dfd8f2"/>
+  </g>
+</svg>

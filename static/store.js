@@ -1,5 +1,5 @@
-const PUBLIC_BOOT_KEY = 'yangteams.publicBoot.v1';
-const SESSION_BOOT_KEY = 'yangteams.sessionBoot.v1';
+const PUBLIC_BOOT_KEY = 'yangteams.publicBoot.v2';
+const SESSION_BOOT_KEY = 'yangteams.sessionBoot.v2';
 const FRESH_MS = 15000;
 
 export const cache = {
@@ -7,6 +7,7 @@ export const cache = {
     feeds: new Map(),
     threads: new Map(),
     chats: new Map(),
+    media: new Map(),
     inflight: new Map()
 };
 
@@ -22,19 +23,30 @@ export function isFresh(entry, maxAge = FRESH_MS) {
 }
 
 export function saveSpace(sid, detail) {
-    if (sid && detail) cache.spaces.set(Number(sid), { ...detail, ts: Date.now() });
+    if (sid && detail) cache.spaces.set(Number(sid), {...detail, ts: Date.now()});
 }
 
 export function saveFeed(cid, items, more) {
-    if (cid) cache.feeds.set(Number(cid), { items: [...items], more: Boolean(more), ts: Date.now() });
+    if (cid) cache.feeds.set(Number(cid), {items: [...items], more: Boolean(more), ts: Date.now()});
 }
 
 export function saveThread(pid, items) {
-    if (pid) cache.threads.set(Number(pid), { items: [...items], ts: Date.now() });
+    if (pid) cache.threads.set(Number(pid), {items: [...items], ts: Date.now()});
 }
 
 export function saveChat(rid, items, members, more) {
-    if (rid) cache.chats.set(Number(rid), { items: [...items], members: [...(members || [])], more: Boolean(more), ts: Date.now() });
+    if (rid) cache.chats.set(Number(rid), {items: [...items], members: [...(members || [])], more: Boolean(more), ts: Date.now()});
+}
+
+export function saveMedia(key, items) {
+    cache.media.set(key, {items: [...items], ts: Date.now()});
+}
+
+export function invalidateMedia(sid) {
+    const prefix = String(sid) + ':';
+    for (const k of cache.media.keys()) {
+        if (k.startsWith(prefix)) cache.media.delete(k);
+    }
 }
 
 export function clearSessionCache() {
@@ -42,6 +54,7 @@ export function clearSessionCache() {
     cache.feeds.clear();
     cache.threads.clear();
     cache.chats.clear();
+    cache.media.clear();
     cache.inflight.clear();
     try { sessionStorage.removeItem(SESSION_BOOT_KEY); } catch {}
 }
@@ -96,7 +109,7 @@ export function persistBootSnapshot(state) {
                 mode: 'chat',
                 home: state.home,
                 rid: state.rid,
-                chat: { items: (state.messages || []).slice(-35), members: state.chatMembers || [], more: Boolean(state.moreMessages) }
+                chat: {items: (state.messages || []).slice(-35), members: state.chatMembers || [], more: Boolean(state.moreMessages)}
             }
             : state.detail ? {
                 mode: 'space',
@@ -104,7 +117,7 @@ export function persistBootSnapshot(state) {
                 sid: state.sid,
                 cid: state.cid,
                 detail: state.detail,
-                posts: { items: (state.posts || []).slice(0, 20), more: Boolean(state.more || (state.posts || []).length > 20) }
+                posts: {items: (state.posts || []).slice(0, 20), more: Boolean(state.more || (state.posts || []).length > 20)}
             } : null;
         if (!payload) return;
         const serialized = JSON.stringify(payload);

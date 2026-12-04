@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 260" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f4cadb"/>
+      <stop offset="48%" stop-color="#f0c1d4"/>
+      <stop offset="100%" stop-color="#f6d3df"/>
+    </linearGradient>
+    <radialGradient id="cakeBase" cx="42%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#eab4ec"/>
+      <stop offset="68%" stop-color="#d58ad8"/>
+      <stop offset="100%" stop-color="#b967be"/>
+    </radialGradient>
+    <radialGradient id="dollop" cx="35%" cy="30%" r="65%">
+      <stop offset="0%" stop-color="#d78ade"/>
+      <stop offset="65%" stop-color="#b25ab9"/>
+      <stop offset="100%" stop-color="#8b3c93"/>
+    </radialGradient>
+    <radialGradient id="heartG" cx="36%" cy="30%" r="68%">
+      <stop offset="0%" stop-color="#fff8fc"/>
+      <stop offset="45%" stop-color="#f3d2e3"/>
+      <stop offset="85%" stop-color="#dfb0c8"/>
+      <stop offset="100%" stop-color="#c993ae"/>
+    </radialGradient>
+    <linearGradient id="tulipG" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#fff0e8"/>
+      <stop offset="45%" stop-color="#ff6b6b"/>
+      <stop offset="100%" stop-color="#d63457"/>
+    </linearGradient>
+    <linearGradient id="cardWarm" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f57c73"/>
+      <stop offset="55%" stop-color="#f7a87e"/>
+      <stop offset="100%" stop-color="#f9d89c"/>
+    </linearGradient>
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="4" dy="8" stdDeviation="8" flood-color="#8a4468" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+  <rect width="1440" height="260" fill="url(#bg)"/>
+  <!-- Subtle confetti speckles -->
+  <g opacity="0.65">
+    <circle cx="465" cy="24" r="3.5" fill="#e98098"/><circle cx="495" cy="42" r="2.8" fill="#f4b966"/>
+    <circle cx="525" cy="18" r="3.2" fill="#b48be8"/><circle cx="548" cy="54" r="2.5" fill="#ef6d88"/>
+    <circle cx="580" cy="28" r="3" fill="#f7c873"/><circle cx="612" cy="46" r="2.6" fill="#9fb8f2"/>
+    <circle cx="442" cy="58" r="2.6" fill="#d97cc4"/><circle cx="640" cy="22" r="3" fill="#eb7c96"/>
+  </g>
+  <!-- Left frosted celebration cake -->
+  <g transform="translate(142,130)" filter="url(#softShadow)">
+    <circle cx="8" cy="10" r="112" fill="#efaec8"/>
+    <circle cx="0" cy="0" r="104" fill="url(#cakeBase)"/>
+    <circle cx="0" cy="0" r="74" fill="#e8b8ee" opacity="0.88"/>
+    <!-- Sprinkles -->
+    <g fill="#9e52b8" opacity="0.55">
+      <circle cx="-22" cy="-28" r="2"/><circle cx="14" cy="-35" r="2.2"/><circle cx="30" cy="-12" r="1.8"/>
+      <circle cx="-35" cy="8" r="2"/><circle cx="18" cy="24" r="2.1"/><circle cx="-12" cy="34" r="1.9"/>
+      <circle cx="4" cy="-16" r="2"/><circle cx="-26" cy="-10" r="2.3"/><circle cx="28" cy="8" r="2"/>
+    </g>
+    <!-- Piped frosting ring -->
+    <g fill="url(#dollop)">
+      <circle cx="0" cy="-86" r="15"/><circle cx="43" cy="-74" r="15"/><circle cx="74" cy="-43" r="15"/>
+      <circle cx="86" cy="0" r="15"/><circle cx="74" cy="43" r="15"/><circle cx="43" cy="74" r="15"/>
+      <circle cx="0" cy="86" r="15"/><circle cx="-43" cy="74" r="15"/><circle cx="-74" cy="43" r="15"/>
+      <circle cx="-86" cy="0" r="15"/><circle cx="-74" cy="-43" r="15"/><circle cx="-43" cy="-74" r="15"/>
+    </g>
+    <!-- Center pastel candle -->
+    <ellipse cx="0" cy="-4" rx="11" ry="9" fill="#bcd0f7"/>
+    <circle cx="-2" cy="-7" r="4" fill="#fff4d2"/>
+  </g>
+  <!-- Botanical sprig + pastel gem & meringue -->
+  <g filter="url(#softShadow)">
+    <path d="M312 48 C320 96, 326 140, 320 186" stroke="#8e9c6c" stroke-width="3" fill="none"/>
+    <circle cx="305" cy="52" r="13" fill="#e8ccd7"/><circle cx="326" cy="78" r="11" fill="#e59eb5"/>
+    <circle cx="312" cy="110" r="14" fill="#f2adc4"/><circle cx="328" cy="142" r="12" fill="#e07b9d"/>
+    <polygon points="432,88 452,98 456,120 438,134 416,126 414,102" fill="#c97be6"/>
+    <polygon points="432,88 452,98 435,112 414,102" fill="#dfb0f5"/>
+    <circle cx="382" cy="166" r="20" fill="#c7b8f5"/>
+    <circle cx="380" cy="163" r="13" fill="#dcd2fb"/>
+  </g>
+  <!-- Graceful center tulip -->
+  <g filter="url(#softShadow)">
+    <path d="M476 158 Q565 148 648 118" stroke="#7d9454" stroke-width="4" stroke-linecap="round" fill="none"/>
+    <g transform="translate(650,115) rotate(-22)">
+      <path d="M0 0 C18 -26, 52 -24, 66 -4 C46 8, 22 12, 0 0 Z" fill="url(#tulipG)"/>
+      <path d="M0 0 C22 -8, 50 16, 58 34 C32 34, 10 20, 0 0 Z" fill="#f04864"/>
+      <path d="M2 -2 C26 -14, 46 -2, 62 14 C38 20, 18 14, 2 -2 Z" fill="#ffd9cf" opacity="0.88"/>
+    </g>
+  </g>
+  <!-- 3D Glossy Pearl Heart -->
+  <g transform="translate(848,128) rotate(8)" filter="url(#softShadow)">
+    <path d="M0 68 C-22 48, -76 10, -76 -30 C-76 -60, -50 -78, -24 -78 C-8 -78, 0 -66, 0 -54 C0 -66, 8 -78, 24 -78 C50 -78, 76 -60, 76 -30 C76 10, 22 48, 0 68 Z" fill="url(#heartG)"/>
+  </g>
+  <!-- Tilted Polaroid Frames -->
+  <g filter="url(#softShadow)">
+    <g transform="translate(988,28) rotate(16)">
+      <rect width="106" height="124" rx="4" fill="#d3b3ea"/>
+      <rect x="10" y="10" width="86" height="84" fill="url(#cardWarm)"/>
+    </g>
+    <g transform="translate(1032,58) rotate(26)">
+      <rect width="108" height="126" rx="4" fill="#f6e7d8"/>
+      <rect x="10" y="10" width="88" height="86" fill="url(#cardWarm)"/>
+    </g>
+  </g>
+  <!-- Right Floral Bouquet -->
+  <g transform="translate(1290,126)" filter="url(#softShadow)">
+    <polygon points="36,-22 132,-56 108,52" fill="#f8efeee8"/>
+    <path d="M104 -46 Q122 -10 98 38" stroke="#7d6ce0" stroke-width="5" fill="none"/>
+    <circle cx="-12" cy="-24" r="32" fill="#e99bb2"/><circle cx="-10" cy="-24" r="18" fill="#f7cad7"/>
+    <circle cx="34" cy="-38" r="26" fill="#eb8a9f"/><circle cx="34" cy="-38" r="13" fill="#fbd5df"/>
+    <circle cx="18" cy="14" r="30" fill="#f1b49f"/><circle cx="18" cy="14" r="16" fill="#fce0d2"/>
+    <circle cx="-26" cy="26" r="20" fill="#f2c47e"/><circle cx="56" cy="48" r="22" fill="#eec276"/>
+    <circle cx="-46" cy="-4" r="14" fill="#b7d2f7"/><circle cx="58" cy="-4" r="15" fill="#bfd7f8"/>
+  </g>
+</svg>
