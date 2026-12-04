@@ -17,8 +17,7 @@ import {
   peopleDirectory, meetingsHandler, meetingSync
 } from '../lib/features.mjs';
 import {
-  serveSampleTar, previewTeamsImport, executeTeamsImport,
-  archiveBlobUpload, archiveDataSync
+  serveSampleTar, previewTeamsImport, executeTeamsImport
 } from '../lib/importer.mjs';
 
 const MULTIPART_PATHS = [
@@ -74,9 +73,7 @@ const routes = [
   ['POST', /^meetings\/([a-z0-9-]+)\/sync$/, (ctx, _id, m) => meetingSync(ctx, m[1]), true],
   ['GET', /^import\/sample-teams\.tar$/, serveSampleTar, false],
   ['POST', /^import\/teams\/preview$/, previewTeamsImport, true],
-  ['POST', /^import\/teams\/execute$/, executeTeamsImport, true],
-  ['POST', /^import\/archive-blob$/, archiveBlobUpload, false],
-  ['POST', /^import\/archive-sync$/, archiveDataSync, false]
+  ['POST', /^import\/teams\/execute$/, executeTeamsImport, true]
 ];
 
 let pool;
@@ -97,22 +94,16 @@ export default async function handler(request, context) {
     if (path === 'import/sample-teams.tar') {
       return serveSampleTar();
     }
-    if (path === 'import/archive-blob') {
-      return json(await archiveBlobUpload({ request, context }));
-    }
 
     const isMultipart = write && MULTIPART_PATHS.some(re => re.test(path));
-    const maxBodyBytes = path === 'import/archive-sync' ? 4.5 * 1024 * 1024 : 65536;
-    const body = (write && !isMultipart) ? await readBody(request, maxBodyBytes) : {};
+    const body = (write && !isMultipart) ? await readBody(request, 65536) : {};
 
     pool ??= getDatabase().pool;
     db = await pool.connect();
 
     const tsNow = Math.floor(Date.now() / 1000);
-    if (write && path !== 'import/archive-sync') {
-      await limitWrites(db, path, context.ip || 'unknown');
-    }
     if (write) {
+      await limitWrites(db, path, context.ip || 'unknown');
       await db.query('BEGIN');
       transaction = true;
     }
@@ -126,7 +117,7 @@ export default async function handler(request, context) {
       if (user && !write && tsNow - (user.last_seen || 0) > 60) {
         await db.query('UPDATE users SET last_seen = $1 WHERE id = $2', [tsNow, user.id]).catch(() => {});
       }
-      const needLogin = path !== 'import/archive-sync' && (write || route[3] || path.startsWith('rooms/'));
+      const needLogin = write || route[3] || path.startsWith('rooms/');
       if (!user && needLogin) fail(401, '请先登录。');
 
       const rows = async (sql, params) => (await db.query(sql, params)).rows;

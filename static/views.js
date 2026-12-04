@@ -18,7 +18,7 @@ export const COVER_PRESETS = [
 export function resolveChannelCover(s, channel) {
     if (channel?.cover) return channel.cover;
     if (s?.detail?.space?.cover) return s.detail.space.cover;
-    if (Number(s?.sid) === 2) return '/static/covers/blossom.svg';
+    if (Number(s?.sid) === 2 || /meso\s*sosci/i.test(s?.detail?.space?.name || '')) return '/static/covers/blossom.svg';
     const idx = Math.abs(Number(s?.sid || 1)) % 5;
     return COVER_PRESETS[idx].url;
 }
