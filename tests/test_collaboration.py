@@ -345,5 +345,31 @@ class Collaboration(unittest.TestCase):
         self.assertEqual(del_res.status_code, 200)
         self.assertEqual(creator.get(f"/api/spaces/{sid}").status_code, 404)
 
+    def test_invite_portal_and_atomic_join_register(self):
+        owner = self.account("meso_owner")
+        sid = owner.post("/api/spaces", json={"name": "MeSo SoSci @ SYSU", "description": "Medical Sociology", "public": False}).json["id"]
+        owner.post(f"/api/spaces/{sid}/channels", json={"name": "学术灌水/Lounge", "icon": "🧐"})
+        owner.post(f"/api/spaces/{sid}/channels", json={"name": "Water Closet", "icon": "💦"})
+        inv = owner.get(f"/api/spaces/{sid}").json["space"]["invite"]
+
+        visitor = self.app.test_client()
+        home_guest = visitor.get("/api/home").json
+        self.assertEqual(home_guest["invite_portal"]["title"], "MeSo SoSci @ SYSU")
+
+        # Invalid invite code must not consume the handle
+        bad = visitor.post("/api/auth/join-register", json={"code": "wrong-code", "name": "New Member", "handle": "newcolleague", "password": "secure-password-88"})
+        self.assertEqual(bad.status_code, 404)
+
+        # Valid invite code registers, logs in, joins all channels of MeSo SoSci @ SYSU, and sets it as primary space
+        ok = visitor.post("/api/auth/join-register", json={"code": inv, "name": "New Member", "handle": "newcolleague", "password": "secure-password-88"})
+        self.assertEqual(ok.status_code, 200)
+        self.assertEqual(ok.json["sid"], sid)
+
+        boot = visitor.get("/api/bootstrap?mode=space").json
+        self.assertEqual(boot["sid"], sid)
+        self.assertEqual(len(boot["detail"]["channels"]), 3)
+        self.assertEqual([x["id"] for x in boot["home"]["spaces"]], [sid])
+
+
 
 

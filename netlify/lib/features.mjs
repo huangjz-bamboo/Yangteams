@@ -323,13 +323,15 @@ export async function spaceMedia(ctx, sid) {
 export async function serveRawFile(ctx, fid) {
   const att = await ctx.one('SELECT * FROM attachments WHERE id = $1', [fid]);
   if (!att) fail(404, '文件不存在。');
-  if (att.space) {
+  if (att.kind === 'avatar' || att.kind === 'icon') {
+    // Publicly renderable community/avatar icons
+  } else if (att.space) {
     await requireSpaceRole(ctx, att.space);
   } else if (att.room) {
     if (!ctx.uid || !await ctx.one('SELECT 1 FROM participants WHERE room = $1 AND user_id = $2', [att.room, ctx.uid])) {
       fail(404, '文件不存在。');
     }
-  } else if (att.kind !== 'avatar') {
+  } else {
     fail(404, '文件不存在。');
   }
   if (att.external_url) {

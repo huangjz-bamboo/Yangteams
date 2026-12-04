@@ -90,7 +90,7 @@ export default async function handler(request, context) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/^\/api\//, '');
     const write = request.method === 'POST';
-    const auth = /^auth\/(login|register|logout)$/.exec(path);
+    const auth = /^auth\/(login|register|join-register|logout)$/.exec(path);
     const route = routes.find(([, pattern]) => pattern.test(path));
     if (!auth && !route) fail(404, '请求失败，请重试。');
     if (auth ? !write : !route[0].split(' ').includes(request.method)) {

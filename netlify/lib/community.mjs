@@ -218,7 +218,7 @@ export async function enrichPosts(ctx, items) {
 
 export async function home(ctx) {
   const { rows, one, uid, user } = ctx;
-  const [spaces, rooms, unreadRow] = await Promise.all([
+  const [spaces, rooms, unreadRow, portalSp] = await Promise.all([
     rows(
       `SELECT s.id, s.name, s.icon, s.public, s.owner,
          (m.user_id IS NOT NULL) AS joined,
@@ -226,7 +226,10 @@ export async function home(ctx) {
        FROM spaces s LEFT JOIN members m ON m.space = s.id AND m.user_id = $1
        WHERE (s.public = 1 AND NOT EXISTS(SELECT 1 FROM hidden_spaces hs WHERE hs.user_id = $1 AND hs.space = s.id))
           OR m.user_id IS NOT NULL
-       ORDER BY s.id`,
+       ORDER BY CASE
+         WHEN m.user_id IS NOT NULL AND s.public = 0 THEN 0
+         WHEN m.user_id IS NOT NULL THEN 1
+         ELSE 2 END, s.id`,
       [uid]
     ),
     uid
@@ -243,9 +246,17 @@ export async function home(ctx) {
           [uid]
         )
       : Promise.resolve([]),
-    uid ? one('SELECT count(*)::int AS c FROM notifications WHERE user_id = $1 AND read = 0', [uid]) : Promise.resolve({ c: 0 })
+    uid ? one('SELECT count(*)::int AS c FROM notifications WHERE user_id = $1 AND read = 0', [uid]) : Promise.resolve({ c: 0 }),
+    one(
+      `SELECT id, name, description, icon FROM spaces
+       WHERE public = 0 ORDER BY CASE WHEN LOWER(name) LIKE '%meso%' THEN 0 ELSE 1 END, id ASC LIMIT 1`,
+      []
+    )
   ]);
-  return { user, spaces, rooms, unread_notifications: Number(unreadRow?.c || 0) };
+  const invite_portal = portalSp
+    ? { title: portalSp.name, description: portalSp.description, icon: portalSp.icon }
+    : null;
+  return { user, spaces, rooms, unread_notifications: Number(unreadRow?.c || 0), invite_portal };
 }
 
 export async function createSpace(ctx) {
@@ -268,16 +279,22 @@ export async function joinSpace(ctx) {
   const targetSid = ctx.body?.space_id;
   let result;
   if (Number.isInteger(targetSid) && targetSid > 0) {
-    result = await ctx.one('SELECT id FROM spaces WHERE id = $1 AND public = 1', [targetSid]);
+    result = await ctx.one('SELECT id, public FROM spaces WHERE id = $1 AND public = 1', [targetSid]);
     if (!result) fail(404, '找不到该公开社区。');
   } else {
     const code = field(ctx.body, 'code', 80);
-    result = await ctx.one("SELECT id FROM spaces WHERE (public = 1 AND $1 = 'public') OR invite = $1", [code]);
+    result = await ctx.one("SELECT id, public FROM spaces WHERE (public = 1 AND $1 = 'public') OR invite = $1", [code]);
     if (!result) fail(404, '邀请码无效，请向社区创建者确认。');
   }
   await ctx.rows('DELETE FROM hidden_spaces WHERE user_id = $1 AND space = $2', [ctx.uid, result.id]);
   await ctx.rows("INSERT INTO members(space, user_id, role) VALUES($1, $2, 'member') ON CONFLICT DO NOTHING", [result.id, ctx.uid]);
-  return result;
+  if (!result.public && result.id !== 1) {
+    const inSeed = await ctx.one('SELECT 1 FROM members WHERE space = 1 AND user_id = $1', [ctx.uid]);
+    if (!inSeed) {
+      await ctx.rows('INSERT INTO hidden_spaces(user_id, space) VALUES($1, 1) ON CONFLICT DO NOTHING', [ctx.uid]);
+    }
+  }
+  return { id: result.id };
 }
 
 export async function spaceDetail(ctx, id) {

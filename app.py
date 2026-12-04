@@ -296,7 +296,10 @@ def home_data():
         FROM spaces s
         WHERE (s.public=1 AND NOT EXISTS(SELECT 1 FROM hidden_spaces hs WHERE hs.user=? AND hs.space=s.id))
            OR EXISTS(SELECT 1 FROM members WHERE space=s.id AND user=?)
-        ORDER BY s.id""", (g.uid, g.uid, g.uid, g.uid, g.uid, g.uid))
+        ORDER BY CASE
+            WHEN EXISTS(SELECT 1 FROM members WHERE space=s.id AND user=?) AND s.public=0 THEN 0
+            WHEN EXISTS(SELECT 1 FROM members WHERE space=s.id AND user=?) THEN 1
+            ELSE 2 END, s.id""", (g.uid, g.uid, g.uid, g.uid, g.uid, g.uid, g.uid, g.uid))
     rooms = rows("""SELECT r.id, p.pinned,
         CASE WHEN r.pair IS NULL THEN r.name ELSE (SELECT u.name FROM participants p2
         JOIN users u ON u.id=p2.user WHERE p2.room=r.id AND p2.user<>?) END AS name,
@@ -304,7 +307,13 @@ def home_data():
         FROM rooms r JOIN participants p ON p.room=r.id WHERE p.user=?
         ORDER BY p.pinned DESC, latest DESC, r.id DESC""", (g.uid, g.uid)) if g.uid else []
     unread = one("SELECT count(*) FROM notifications WHERE user=? AND read=0", (g.uid,))[0] if g.uid else 0
-    return {"user": g.user, "spaces": spaces, "rooms": rooms, "unread_notifications": unread}
+    portal_sp = one("""SELECT id, name, description, icon FROM spaces
+        WHERE public=0 ORDER BY CASE WHEN LOWER(name) LIKE '%meso%' THEN 0 ELSE 1 END, id ASC LIMIT 1""")
+    invite_portal = (
+        {"title": portal_sp["name"], "description": portal_sp["description"], "icon": portal_sp["icon"]}
+        if portal_sp else None
+    )
+    return {"user": g.user, "spaces": spaces, "rooms": rooms, "unread_notifications": unread, "invite_portal": invite_portal}
 
 def space_data(sid):
     s = dict(view_space(sid))
@@ -348,29 +357,56 @@ def authenticate(mode):
         response = jsonify(ok=True)
         response.delete_cookie("island_session", path="/")
         return response
-    if mode not in ("login", "register"):
+    if mode not in ("login", "register", "join-register"):
         abort(404)
+    joined_sid = 0
+    invite_code = field("code", 80, True)
+    target_space = None
+    if mode == "join-register":
+        if not invite_code:
+            abort(400, "请输入社区邀请码。")
+        target_space = one("SELECT id FROM spaces WHERE invite=?", (invite_code,))
+        if not target_space:
+            abort(404, "邀请码无效，请向社区管理员确认。")
+    elif invite_code:
+        target_space = one("SELECT id FROM spaces WHERE invite=?", (invite_code,))
+        if not target_space:
+            abort(404, "邀请码无效，请向社区管理员确认。")
+
     handle = field("handle", 32).lower()
     pwd = request.json.get("password")
     if not re.fullmatch(r"[a-z0-9_]{3,32}", handle) or not isinstance(pwd, str) or not 8 <= len(pwd) <= 128:
         abort(400, "账号需为 3–32 位字母、数字或下划线，密码需为 8–128 位。")
-    if mode == "register":
+
+    if mode in ("register", "join-register"):
         name = field("name", 40)
-        try:
-            uid = g.db.execute("INSERT INTO users(handle,name,password) VALUES(?,?,?)",
-                               (handle, name, generate_password_hash(pwd))).lastrowid
-        except sqlite3.IntegrityError:
-            abort(409, "这个账号已被使用。")
+        existing_u = one("SELECT * FROM users WHERE handle=?", (handle,)) if mode == "join-register" else None
+        if existing_u and existing_u["password"] and check_password_hash(existing_u["password"], pwd):
+            uid = existing_u["id"]
+        else:
+            try:
+                uid = g.db.execute("INSERT INTO users(handle,name,password) VALUES(?,?,?)",
+                                   (handle, name, generate_password_hash(pwd))).lastrowid
+            except sqlite3.IntegrityError:
+                abort(409, "这个账号已被使用，如已有账号请切换至「已有账号登录」。")
     else:
         user = one("SELECT * FROM users WHERE handle=?", (handle,))
         if not user or not user["password"] or not check_password_hash(user["password"], pwd):
             abort(401, "账号或密码不正确。")
         uid = user["id"]
+
+    if target_space:
+        joined_sid = target_space["id"]
+        g.db.execute("DELETE FROM hidden_spaces WHERE user=? AND space=?", (uid, joined_sid))
+        g.db.execute("INSERT OR IGNORE INTO members(space,user,role) VALUES(?,?,'member')", (joined_sid, uid))
+        if joined_sid != 1 and not one("SELECT 1 FROM members WHERE space=1 AND user=?", (uid,)):
+            g.db.execute("INSERT OR IGNORE INTO hidden_spaces(user,space) VALUES(?,1)", (uid,))
+
     token = secrets.token_urlsafe(32)
     ttl = 60 * 60 * 24 * 30
     g.db.execute("DELETE FROM sessions WHERE expires<=? OR token=?", (time.time(), digest(request.cookies.get("island_session", ""))))
     g.db.execute("INSERT INTO sessions VALUES(?,?,?)", (digest(token), uid, int(time.time()) + ttl))
-    response = jsonify(ok=True)
+    response = jsonify(ok=True, sid=joined_sid)
     response.set_cookie("island_session", token, max_age=ttl, httponly=True, samesite="Lax", secure=os.getenv("COOKIE_SECURE") == "1")
     return response
 
@@ -460,17 +496,19 @@ def create_space():
 def join():
     target_sid = request.json.get("space_id")
     if isinstance(target_sid, int) and target_sid > 0:
-        space = one("SELECT id FROM spaces WHERE id=? AND public=1", (target_sid,))
+        space = one("SELECT id, public FROM spaces WHERE id=? AND public=1", (target_sid,))
         if not space:
             abort(404, "找不到该公开社区。")
     else:
         code = field("code", 80)
-        space = one("SELECT id FROM spaces WHERE (public=1 AND ?='public') OR invite=?", (code, code))
+        space = one("SELECT id, public FROM spaces WHERE (public=1 AND ?='public') OR invite=?", (code, code))
         if not space:
             abort(404, "邀请码无效，请向社区创建者确认。")
-    g.db.execute("DELETE FROM hidden_spaces WHERE user=? AND space=?", (g.uid, space[0]))
-    g.db.execute("INSERT OR IGNORE INTO members(space,user,role) VALUES(?,?,'member')", (space[0], g.uid))
-    return jsonify(id=space[0])
+    g.db.execute("DELETE FROM hidden_spaces WHERE user=? AND space=?", (g.uid, space["id"]))
+    g.db.execute("INSERT OR IGNORE INTO members(space,user,role) VALUES(?,?,'member')", (space["id"], g.uid))
+    if not space["public"] and space["id"] != 1 and not one("SELECT 1 FROM members WHERE space=1 AND user=?", (g.uid,)):
+        g.db.execute("INSERT OR IGNORE INTO hidden_spaces(user,space) VALUES(?,1)", (g.uid,))
+    return jsonify(id=space["id"])
 
 @app.get("/api/spaces/<int:sid>")
 def space_detail(sid):
@@ -544,12 +582,14 @@ def serve_file(fid):
     att = one("SELECT * FROM attachments WHERE id=?", (fid,))
     if not att:
         abort(404, "文件不存在。")
-    if att["space"]:
+    if att["kind"] in ("avatar", "icon"):
+        pass
+    elif att["space"]:
         view_space(att["space"], False)
     elif att["room"]:
         if not g.uid or not one("SELECT 1 FROM participants WHERE room=? AND user=?", (att["room"], g.uid)):
             abort(404, "文件不存在。")
-    elif att["kind"] != "avatar":
+    else:
         abort(404, "文件不存在。")
     force_download = request.args.get("download") == "1" or att["kind"] not in ("photo", "avatar", "icon", "cover")
     res = send_from_directory(

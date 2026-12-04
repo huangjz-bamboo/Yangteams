@@ -1,17 +1,30 @@
 import {t, locale, setLocale} from './i18n.js';
 import {$, esc, icon, avatar, when, formatBytes, QUICK_REACTIONS, reactionArt, bodyText, ensureEmoji, api, uploadFiles, uploadMultipart, toast, button, control} from './ui.js';
-import {navigation, spacePage, chatPage, renderPost, renderPostActions, renderPostReactions, renderMessage, messageItems, threadItem, communityPanel, workspaceSkeleton, COVER_PRESETS, resolveChannelCover, renderSpaceBadge} from './views.js';
+import {navigation, spacePage, chatPage, renderPost, renderPostActions, renderPostReactions, renderMessage, messageItems, threadItem, communityPanel, workspaceSkeleton, COVER_PRESETS, resolveChannelCover, renderSpaceBadge, shouldShowInviteGate} from './views.js';
 import {activityPage, calendarPage, peoplePage, meetPage, eventsDrawerHtml, accountModalHtml, teamsImportModalHtml, teamsImportPreviewHtml, globalSearchHtml, renderPollCard} from './extensions.js';
 import {reservedModules} from './modules.js';
 import {setSidebarWidth} from './sidebar-width.js';
 import {openCommands, closeCommands} from './commands.js';
 import {cache, deduped, isFresh, saveSpace, saveFeed, saveThread, saveChat, saveMedia, invalidateMedia, clearSessionCache, hydrateFromBootstrap, readBootSnapshot, persistBootSnapshot} from './store.js';
 
+const initialInviteParam = (() => {
+    try {
+        const qp = new URLSearchParams(location.search).get('invite');
+        if (qp) return qp.trim();
+        const hm = /^#invite\/(.+)$/.exec(location.hash);
+        if (hm) return decodeURIComponent(hm[1]).trim();
+    } catch {}
+    return '';
+})();
+
 const s = {
-    home: {spaces: [], rooms: [], user: null, unread_notifications: 0},
+    home: {spaces: [], rooms: [], user: null, unread_notifications: 0, invite_portal: null},
     detail: null,
     mode: 'space',
     tab: 'posts',
+    portalTab: 'join',
+    guestPreview: false,
+    prefillInvite: initialInviteParam,
     sid: 1,
     cid: 1,
     rid: 0,
@@ -1492,12 +1505,26 @@ async function perform(el) {
                 '确认永久删除'
             );
         });
+    case 'portal-tab':
+        s.portalTab = el.dataset.ptab === 'login' ? 'login' : 'join';
+        draw();
+        main.querySelector('#portal-form input')?.focus();
+        break;
+    case 'enter-guest-preview':
+        s.guestPreview = true;
+        draw(true);
+        break;
     case 'reset-invite': {
         const res = await api('spaces/' + s.sid + '/settings', {reset_invite: true});
         s.detail.space.invite = res.invite;
         saveSpace(s.sid, s.detail);
         toast(t('邀请码已重置'));
-        modal(t('邀请成员'), '<p class="hint">' + t('将下方邀请码发给对方，对方登录后可从「创建或加入社区」输入此码。') + '</p><label class="field">' + t('社区邀请码') + '<input readonly value="' + esc(res.invite) + '"></label>' + button('copy', t('复制邀请码'), null, 'primary'));
+        const invUrl = location.origin + '/?invite=' + encodeURIComponent(res.invite);
+        modal(t('邀请成员'), '<p class="hint">其他成员打开网站首屏输入邀请码即可加入，或直接发送专属直达链接（打开自动填入邀请码）：</p>' +
+            '<label class="field">' + t('社区邀请码') + '<input id="inv-code-input" readonly value="' + esc(res.invite) + '"></label>' +
+            '<div class="invite-btn-row">' + button('copy', t('复制邀请码'), null, 'primary') + '</div>' +
+            '<label class="field">专属直达邀请链接<input id="inv-link-input" readonly value="' + esc(invUrl) + '"></label>' +
+            '<div class="invite-btn-row">' + button('copy-link', '复制直达链接', null, 'outline') + '</div>');
         break;
     }
     case 'member-role': {
@@ -1580,14 +1607,28 @@ async function perform(el) {
             control('频道表情或图标（可选）', 'icon', {optional: true, max: 120, hint: '例如：🧐、💦、📚，留空则显示 #'}),
             t('添加频道'));
         break;
-    case 'invite':
-        modal(t('邀请成员'), '<p class="hint">' + t('将下方邀请码发给对方，对方登录后可从「创建或加入社区」输入此码。') + '</p><label class="field">' + t('社区邀请码') + '<input readonly value="' + esc(s.detail.space.invite) + '"></label>' + button('copy', t('复制邀请码'), null, 'primary'));
+    case 'invite': {
+        const code = s.detail.space.invite || '';
+        const invUrl = location.origin + '/?invite=' + encodeURIComponent(code);
+        modal(t('邀请成员'), '<p class="hint">其他成员打开网站首屏输入邀请码即可加入，或直接发送专属直达链接（打开自动填入邀请码）：</p>' +
+            '<label class="field">' + t('社区邀请码') + '<input id="inv-code-input" readonly value="' + esc(code) + '"></label>' +
+            '<div class="invite-btn-row">' + button('copy', t('复制邀请码'), null, 'primary') + '</div>' +
+            '<label class="field">专属直达邀请链接<input id="inv-link-input" readonly value="' + esc(invUrl) + '"></label>' +
+            '<div class="invite-btn-row">' + button('copy-link', '复制直达链接', null, 'outline') + '</div>');
         break;
+    }
     case 'copy': {
-        const input = dlg.querySelector('input');
+        const input = $('#inv-code-input') || dlg.querySelector('input');
         input.select();
         try { await navigator.clipboard.writeText(input.value); toast(t('已复制邀请码')); }
         catch { toast(t('已选中邀请码，可手动复制。')); }
+        break;
+    }
+    case 'copy-link': {
+        const input = $('#inv-link-input') || dlg.querySelector('input');
+        input.select();
+        try { await navigator.clipboard.writeText(input.value); toast('已复制直达邀请链接'); }
+        catch { toast('已选中邀请链接，可手动复制。'); }
         break;
     }
     case 'activity-mode': return go('activity');
@@ -1946,13 +1987,28 @@ async function sendChatMessage(f) {
 async function handleForm(kind, data, f) {
     switch (kind) {
     case 'login': case 'register': {
-        await api('auth/' + kind, data);
+        const res = await api('auth/' + kind, data);
+        s.guestPreview = false;
         clearSessionCache();
         dlg.close();
         const next = resume;
         resume = null;
-        await refresh();
+        await refresh(res.sid ? {mode: 'space', sid: res.sid} : {});
         if (next) await next();
+        break;
+    }
+    case 'portal-join-register': case 'portal-login': {
+        const endpoint = kind === 'portal-join-register' ? 'auth/join-register' : 'auth/login';
+        const res = await api(endpoint, data);
+        s.prefillInvite = '';
+        s.guestPreview = false;
+        clearSessionCache();
+        if (dlg.open) dlg.close();
+        const targetSid = Number(res.sid) || 0;
+        const cleanUrl = location.pathname + (targetSid ? '#space/' + targetSid : '#space');
+        history.replaceState(null, '', cleanUrl);
+        await refresh({mode: 'space', sid: targetSid});
+        toast(kind === 'portal-join-register' ? '已成功加入社区，全部频道已解锁！' : '登录成功');
         break;
     }
     case 'profile': {
@@ -2077,10 +2133,13 @@ async function handleForm(kind, data, f) {
     }
     case 'join-code': {
         const result = await api('join', data);
-        cache.spaces.delete(result.id);
+        s.prefillInvite = '';
+        s.guestPreview = false;
+        clearSessionCache();
         if (dlg.open) dlg.close();
-        if (location.hash !== '#space/' + result.id) history.pushState(null, '', '#space/' + result.id);
+        history.replaceState(null, '', location.pathname + '#space/' + result.id);
         await refresh({mode: 'space', sid: result.id});
+        toast(t('已加入社区'));
         break;
     }
     case 'join-public': {
@@ -2320,6 +2379,7 @@ document.addEventListener('keydown', e => {
 });
 
 async function syncNow() {
+    if (shouldShowInviteGate(s)) return;
     const stamp = version;
     if (s.mode === 'chat') {
         if (!s.home.user) return;

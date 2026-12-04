@@ -44,12 +44,76 @@ function renderSpaceBadge(name, spIcon) {
 
 export { renderSpaceBadge };
 
+export function shouldShowInviteGate(s) {
+    if (!s.home?.invite_portal || s.guestPreview) return false;
+    if (!s.home.user) return true;
+    const hasJoinedPrivate = s.home.spaces.some(sp => sp.joined && !sp.public);
+    const hasAnyOwned = s.home.spaces.some(sp => sp.owner === s.home.user.id || sp.role === 'owner');
+    return !hasJoinedPrivate && !hasAnyOwned && Boolean(s.prefillInvite || !s.home.spaces.some(sp => sp.joined));
+}
+
+export function inviteGatePage(s) {
+    const portal = s.home.invite_portal;
+    const title = portal?.title || 'MeSo SoSci @ SYSU';
+    const desc = portal?.description || '邀请制学术交流社区';
+    const prefill = s.prefillInvite || '';
+    const isLogin = s.portalTab === 'login';
+    const badge = renderSpaceBadge(title, portal?.icon || '');
+
+    let formBody = '';
+    if (s.home.user) {
+        formBody =
+            '<p class="portal-user-tip">当前已登录账号：<b>' + esc(s.home.user.name) + '</b>（@' + esc(s.home.user.handle) + '），输入邀请码即可解锁全部频道。</p>' +
+            '<form id="portal-form" data-form="join-code">' +
+            '<label class="field">社区邀请码<input name="code" maxlength="80" required autocomplete="off" value="' + esc(prefill) + '" placeholder="粘贴管理员分享的社区邀请码"></label>' +
+            '<p class="err" role="alert"></p>' +
+            '<button type="submit" class="primary wide portal-submit">' + icon('join') + '立即加入 ' + esc(title) + ' 全部频道</button></form>';
+    } else {
+        const tabs =
+            '<div class="seg-group portal-tabs" role="tablist">' +
+            '<button type="button" role="tab" class="seg-btn' + (!isLogin ? ' seg-active' : '') + '" data-act="portal-tab" data-ptab="join" aria-selected="' + (!isLogin) + '">凭邀请码首次加入</button>' +
+            '<button type="button" role="tab" class="seg-btn' + (isLogin ? ' seg-active' : '') + '" data-act="portal-tab" data-ptab="login" aria-selected="' + isLogin + '">已有账号直接登录</button></div>';
+        if (!isLogin) {
+            formBody = tabs +
+                '<form id="portal-form" data-form="portal-join-register">' +
+                '<label class="field">社区邀请码<input name="code" maxlength="80" required autocomplete="off" value="' + esc(prefill) + '" placeholder="请输入社区邀请码"></label>' +
+                '<div class="portal-grid2">' +
+                '<label class="field">显示名称<input name="name" maxlength="40" required autocomplete="nickname" placeholder="社区内展示的名字"></label>' +
+                '<label class="field">设置账号<input name="handle" maxlength="32" required autocomplete="username" placeholder="3–32 位字母/数字/下划线"></label>' +
+                '</div>' +
+                '<label class="field">设置登录密码<input name="password" type="password" maxlength="128" required autocomplete="new-password" placeholder="至少 8 位，方便后续跨设备登录"></label>' +
+                '<p class="err" role="alert"></p>' +
+                '<button type="submit" class="primary wide portal-submit">' + icon('join') + '验证邀请码并加入 ' + esc(title) + '</button></form>';
+        } else {
+            formBody = tabs +
+                '<form id="portal-form" data-form="portal-login">' +
+                '<label class="field">登录账号<input name="handle" maxlength="32" required autocomplete="username" placeholder="输入你的账号"></label>' +
+                '<label class="field">登录密码<input name="password" type="password" maxlength="128" required autocomplete="current-password" placeholder="输入登录密码"></label>' +
+                '<label class="field">社区邀请码（选填）<input name="code" maxlength="80" autocomplete="off" value="' + esc(prefill) + '" placeholder="如尚未加入该社区，可一并填入邀请码"></label>' +
+                '<p class="err" role="alert"></p>' +
+                '<button type="submit" class="primary wide portal-submit">登录进入 ' + esc(title) + '</button></form>';
+        }
+    }
+
+    return '<section class="portal-wrap" aria-label="邀请码加入门户"><div class="portal-card">' +
+        '<div class="portal-banner"><img src="/static/covers/blossom.svg" alt=""></div>' +
+        '<div class="portal-body">' +
+        '<div class="portal-head">' + badge +
+        '<div class="portal-title-box"><span class="portal-kicker">' + icon('lock') + '邀请制学术社区</span>' +
+        '<h1>' + esc(title) + '</h1><p>' + esc(desc) + ' · 输入邀请码即可加入社区全部频道，查看完整历史讨论、共享文献与照片时间轴。</p></div></div>' +
+        formBody +
+        '<div class="portal-foot">' + button('enter-guest-preview', '暂不输入邀请码，先浏览公开示例社区 →', null, 'linkbtn') + '</div>' +
+        '</div></div></section>';
+}
+
 export function navigation(s, force = false) {
     const user = s.home.user;
     const unread = Number(s.home.unread_notifications) || 0;
+    const inGate = shouldShowInviteGate(s);
     const sig = [
         locale,
         s.mode,
+        inGate ? 'gate' : 'open',
         s.sid,
         s.cid,
         s.rid,
@@ -103,6 +167,14 @@ export function navigation(s, force = false) {
         const sideHead = '<div class="side-head"><h2 class="sidelabel">' + t('聊天') + '</h2>' +
             button('new-chat', '', 'plus', 'side-add', 'aria-label="' + t('添加会话') + '" title="' + t('添加会话') + '"') + '</div>';
         sideBody = sideHead + (rooms.join('') || '<p class="side-empty">' + t('还没有聊天') + '</p>');
+    } else if (inGate && s.home.invite_portal) {
+        const pt = s.home.invite_portal;
+        const sideHead = '<div class="side-head"><h2 class="sidelabel">' + t('社区') + '</h2>' +
+            button('space-actions', '', 'plus', 'side-add', 'aria-label="' + t('管理社区列表') + '" title="' + t('管理社区列表') + '"') + '</div>';
+        const gateCard = '<div class="spacebranch"><div class="spacecard-wrap"><button type="button" class="spacename current-space home-channel-active" data-act="space-mode">' +
+            renderSpaceBadge(pt.title, pt.icon || '') + '<span class="spacename-text">' + esc(pt.title) + '</span></button></div>' +
+            '<p class="side-empty">🔒 输入右侧邀请码即可解锁全部频道</p></div>';
+        sideBody = sideHead + gateCard;
     } else {
         const sideHead = '<div class="side-head"><h2 class="sidelabel">' + t('社区') + '</h2>' +
             button('space-actions', '', 'plus', 'side-add', 'aria-label="' + t('管理社区列表') + '" title="' + t('管理社区列表') + '"') + '</div>';
@@ -339,6 +411,7 @@ function photosSection(s) {
 }
 
 export function spacePage(s) {
+    if (shouldShowInviteGate(s)) return inviteGatePage(s);
     if (!s.detail) {
         if (!s.sid && !s.loadingPosts) {
             return '<div class="blank big">' + icon('layers') +
