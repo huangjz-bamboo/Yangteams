@@ -1,6 +1,6 @@
 import {t, locale, setLocale} from './i18n.js';
 import {$, esc, icon, avatar, when, formatBytes, QUICK_REACTIONS, reactionArt, bodyText, ensureEmoji, api, uploadFiles, uploadMultipart, toast, button, control} from './ui.js';
-import {navigation, spacePage, chatPage, renderPost, renderPostActions, renderPostReactions, renderMessage, messageItems, threadItem, communityPanel, workspaceSkeleton, COVER_PRESETS, resolveChannelCover} from './views.js';
+import {navigation, spacePage, chatPage, renderPost, renderPostActions, renderPostReactions, renderMessage, messageItems, threadItem, communityPanel, workspaceSkeleton, COVER_PRESETS, resolveChannelCover, renderSpaceBadge} from './views.js';
 import {activityPage, calendarPage, peoplePage, meetPage, eventsDrawerHtml, accountModalHtml, teamsImportModalHtml, teamsImportPreviewHtml, globalSearchHtml, renderPollCard} from './extensions.js';
 import {reservedModules} from './modules.js';
 import {setSidebarWidth} from './sidebar-width.js';
@@ -818,11 +818,82 @@ function memberAction(next) {
 }
 
 function spaceActions() {
-    modal(t('社区'), '<div class="choices">' +
-        button('new-space', t('创建私密社区'), 'plus', 'choice') +
+    const uid = s.home.user?.id || 0;
+    const listHtml = uid && s.home.spaces.length
+        ? '<div class="space-mgmt-sec"><h4 class="cover-section-title">管理当前社区列表（共 ' + s.home.spaces.length + ' 个）</h4>' +
+          '<div class="space-mgmt-list">' + s.home.spaces.map(sp => {
+              const isOwner = sp.owner === uid || sp.role === 'owner';
+              const roleTag = isOwner ? '创建者' : (sp.joined ? '已加入' : '公开推荐');
+              const actBtn = isOwner
+                  ? button('delete-space-prompt', '删除社区', 'trash', 'outline danger-btn sm-btn', 'data-id="' + sp.id + '"')
+                  : button('leave-space-prompt', sp.joined ? '退出社区' : '移除显示', 'close', 'outline danger-btn sm-btn', 'data-id="' + sp.id + '"');
+              return '<div class="space-mgmt-row">' + renderSpaceBadge(sp.name, sp.icon || '') +
+                  '<div class="space-mgmt-meta"><b>' + esc(sp.name) + '</b><small>' + esc(roleTag) + '</small></div>' +
+                  button('open-space', '进入', null, 'outline sm-btn', 'data-id="' + sp.id + '"') + actBtn + '</div>';
+          }).join('') + '</div></div>'
+        : '';
+    modal('管理社区（新增与删减）', '<div class="choices">' +
+        button('new-space', t('创建私密社区'), 'lock', 'choice') +
+        button('new-public-space', '创建公开社区', 'globe', 'choice') +
         button('join-code', t('使用邀请码加入'), 'join', 'choice') +
+        button('browse-spaces', '浏览公开社区', 'layers', 'choice') +
         button('teams-import', t('导入 Teams 历史数据'), 'import', 'choice') +
-        '</div>');
+        '</div>' + listHtml);
+}
+
+function openNewSpaceForm(isPublic = false) {
+    return requireUser(() => form(
+        isPublic ? '创建公开社区' : t('创建私密社区'),
+        'new-space',
+        '<input type="hidden" name="public_flag" value="' + (isPublic ? '1' : '0') + '">' +
+        control(t('社区名称'), 'name', {max: 45}) +
+        control(t('社区介绍'), 'description', {area: true, optional: true, max: 240}) +
+        control('社区徽标表情（可选）', 'icon', {optional: true, max: 32, hint: '例如：📚、🧪、🌏，创建后也可上传图片 Logo'}) +
+        control('首个频道名称（可选）', 'first_channel', {optional: true, max: 40, hint: '留空默认创建「综合讨论」'}),
+        t('创建社区')
+    ));
+}
+
+function openEditSpaceForm() {
+    const sp = s.detail?.space;
+    if (!sp) return;
+    const isOwner = sp.owner === s.home.user?.id;
+    const iconPreview = sp.icon
+        ? '<div class="space-icon-row">' + renderSpaceBadge(sp.name, sp.icon) +
+          button('upload-space-icon', '更换图片 Logo', 'image', 'outline sm-btn') + '</div>'
+        : '<div class="space-icon-row">' + button('upload-space-icon', '上传社区图片 Logo', 'image', 'outline sm-btn') + '</div>';
+    const visSelect = isOwner
+        ? '<label class="field">社区可见性<select name="public_flag">' +
+          '<option value="0"' + (!sp.public ? ' selected' : '') + '>邀请制私密社区（仅受邀成员可见）</option>' +
+          '<option value="1"' + (sp.public ? ' selected' : '') + '>公开社区（所有人可浏览加入）</option></select></label>'
+        : '';
+    form(
+        t('编辑社区设置'),
+        'edit-space',
+        iconPreview +
+        control(t('社区名称'), 'name', {max: 45, value: sp.name}) +
+        control(t('社区介绍'), 'description', {area: true, optional: true, max: 240, value: sp.description || ''}) +
+        control('社区徽标表情或路径（留空恢复文字徽标）', 'icon', {optional: true, max: 120, value: sp.icon || '', hint: '可填 Emoji 如 📚，或使用上方按钮上传图片'}) +
+        visSelect,
+        t('保存个人资料')
+    );
+}
+
+async function browsePublicSpaces() {
+    const res = await api('spaces/discover');
+    const items = res.items || [];
+    const rowsHtml = items.length
+        ? '<div class="space-mgmt-list">' + items.map(sp => {
+              const statusText = (sp.member_count || 0) + ' 位成员' + (sp.hidden ? ' · 已从侧栏隐藏' : '');
+              const actionBtn = sp.joined && !sp.hidden
+                  ? button('open-space', '已加入 · 打开', null, 'outline sm-btn', 'data-id="' + sp.id + '"')
+                  : button('join-space-id', sp.hidden ? '恢复并加入' : '加入社区', 'plus', 'primary sm-btn', 'data-id="' + sp.id + '"');
+              return '<div class="space-mgmt-row">' + renderSpaceBadge(sp.name, sp.icon || '') +
+                  '<div class="space-mgmt-meta"><b>' + esc(sp.name) + '</b><small>' + esc(sp.description || statusText) + '</small></div>' +
+                  actionBtn + '</div>';
+          }).join('') + '</div>'
+        : '<p class="hint">当前暂无公开社区，你可以点击「创建公开社区」新建一个。</p>';
+    modal('浏览公开社区', rowsHtml + '<div class="formfoot">' + button('space-actions', '返回社区管理', null, 'linkbtn') + '</div>');
 }
 
 function newChat(handle = '') {
@@ -1356,15 +1427,71 @@ async function perform(el) {
         break;
     }
     case 'new-space':
-        return requireUser(() => form(t('创建私密社区'), 'new-space',
-            control(t('社区名称'), 'name', {max: 45}) +
-            control(t('社区介绍'), 'description', {area: true, optional: true, max: 240}),
-            t('创建社区')));
+        return openNewSpaceForm(false);
+    case 'new-public-space':
+        return openNewSpaceForm(true);
+    case 'browse-spaces':
+        return browsePublicSpaces();
     case 'edit-space':
-        return requireUser(() => form(t('编辑社区设置'), 'edit-space',
-            control(t('社区名称'), 'name', {max: 45, value: s.detail.space.name}) +
-            control(t('社区介绍'), 'description', {area: true, optional: true, max: 240, value: s.detail.space.description || ''}),
-            t('保存个人资料')));
+        return requireUser(() => openEditSpaceForm());
+    case 'upload-space-icon':
+        hiddenUpload.accept = 'image/png,image/jpeg,image/webp,image/gif';
+        uploadHandler = async files => {
+            const fd = new FormData();
+            fd.append('file', files[0]);
+            toast(t('正在上传…'));
+            const res = await uploadMultipart('spaces/' + s.sid + '/icon/upload', fd);
+            if (s.detail?.space) {
+                s.detail.space.icon = res.icon;
+                saveSpace(s.sid, s.detail);
+            }
+            const spItem = s.home.spaces.find(x => x.id === s.sid);
+            if (spItem) spItem.icon = res.icon;
+            draw(true);
+            if (dlg.open) openEditSpaceForm();
+            toast('社区图标已更新');
+        };
+        hiddenUpload.click();
+        break;
+    case 'join-space-id':
+        return requireUser(async () => {
+            const targetSid = id || s.sid;
+            const res = await api('join', {space_id: targetSid});
+            clearSessionCache();
+            if (dlg.open) dlg.close();
+            if (location.hash !== '#space/' + res.id) history.pushState(null, '', '#space/' + res.id);
+            await refresh({mode: 'space', sid: res.id});
+            toast(t('已加入社区'));
+        });
+    case 'leave-space-prompt':
+        return requireUser(() => {
+            const targetSid = id || s.sid;
+            const sp = s.home.spaces.find(x => x.id === targetSid) || (s.detail?.space?.id === targetSid ? s.detail.space : null);
+            if (!sp) return;
+            const joined = Boolean(sp.joined);
+            form(
+                joined ? '退出社区' : '从侧栏移除社区',
+                'leave-space',
+                '<input type="hidden" name="sid" value="' + targetSid + '">' +
+                '<p class="hint">确定要' + (joined ? '退出' : '从左侧社区列表移除') + '「<b>' + esc(sp.name) + '</b>」吗？' +
+                (sp.public ? '移除后随时可在「+ → 浏览公开社区」中恢复显示。' : '退出后如需再次访问，需凭邀请码重新加入。') + '</p>',
+                joined ? '确认退出' : '确认移除'
+            );
+        });
+    case 'delete-space-prompt':
+        return requireUser(() => {
+            const targetSid = id || s.sid;
+            const sp = s.home.spaces.find(x => x.id === targetSid) || (s.detail?.space?.id === targetSid ? s.detail.space : null);
+            if (!sp) return;
+            form(
+                '删除社区',
+                'delete-space',
+                '<input type="hidden" name="sid" value="' + targetSid + '">' +
+                '<p class="hint">此操作不可撤销：删除「<b>' + esc(sp.name) + '</b>」将永久清理该社区下的所有频道、帖子、回复、共享文件与成员记录。</p>' +
+                control('请输入社区名称「' + sp.name + '」以确认删除', 'confirm_name', {max: 60, hint: sp.name}),
+                '确认永久删除'
+            );
+        });
     case 'reset-invite': {
         const res = await api('spaces/' + s.sid + '/settings', {reset_invite: true});
         s.detail.space.invite = res.invite;
@@ -1715,7 +1842,7 @@ document.addEventListener('click', async e => {
     const el = e.target.closest('[data-act]');
     if (!el || el.disabled || pendingActions.has(el)) return;
     if (el.closest('#commands')) closeCommands(true);
-    if (['like', 'react', 'pick-react', 'open-react', 'pick-upload', 'compose-attach', 'pick-avatar', 'upload-cover', 'chat-upload', 'vote-poll'].includes(el.dataset.act)) {
+    if (['like', 'react', 'pick-react', 'open-react', 'pick-upload', 'compose-attach', 'pick-avatar', 'upload-cover', 'upload-space-icon', 'chat-upload', 'vote-poll'].includes(el.dataset.act)) {
         try { await perform(el); } catch (err) { errorText(err); }
         return;
     }
@@ -1860,25 +1987,72 @@ async function handleForm(kind, data, f) {
         break;
     }
     case 'new-space': {
-        const result = await api('spaces', data);
-        cache.spaces.delete(result.id);
+        const result = await api('spaces', {
+            name: data.name,
+            description: data.description || '',
+            icon: data.icon || '',
+            first_channel: data.first_channel || '',
+            public: data.public_flag === '1'
+        });
+        clearSessionCache();
         if (dlg.open) dlg.close();
         if (location.hash !== '#space/' + result.id) history.pushState(null, '', '#space/' + result.id);
         await refresh({mode: 'space', sid: result.id});
+        toast('社区已创建');
         break;
     }
     case 'edit-space': {
-        const res = await api('spaces/' + s.sid + '/settings', data);
+        const payload = {
+            name: data.name,
+            description: data.description || '',
+            icon: data.icon ?? ''
+        };
+        if (data.public_flag !== undefined) payload.public = data.public_flag === '1';
+        const res = await api('spaces/' + s.sid + '/settings', payload);
         if (s.detail?.space) {
             s.detail.space.name = res.name;
             s.detail.space.description = res.description;
+            s.detail.space.icon = res.icon || '';
+            s.detail.space.public = res.public;
             saveSpace(s.sid, s.detail);
         }
         const spItem = s.home.spaces.find(x => x.id === s.sid);
-        if (spItem) spItem.name = res.name;
+        if (spItem) {
+            spItem.name = res.name;
+            spItem.icon = res.icon || '';
+            spItem.public = res.public;
+        }
         dlg.close();
         draw(true);
         toast(t('资料已更新'));
+        break;
+    }
+    case 'leave-space': {
+        const targetSid = Number(data.sid) || s.sid;
+        const res = await api('spaces/' + targetSid + '/leave', {});
+        clearSessionCache();
+        dlg.close();
+        const nextSid = Number(res.next_sid) || 0;
+        const nextHash = nextSid ? '#space/' + nextSid : '#space';
+        if (location.hash !== nextHash) history.pushState(null, '', nextHash);
+        await refresh({mode: 'space', sid: nextSid});
+        toast('已移出社区');
+        break;
+    }
+    case 'delete-space': {
+        const targetSid = Number(data.sid) || s.sid;
+        const sp = s.home.spaces.find(x => x.id === targetSid) || (s.detail?.space?.id === targetSid ? s.detail.space : null);
+        if (sp && (data.confirm_name || '').trim() !== sp.name) {
+            throw Error('输入的社区名称不一致，请核对后重试。');
+        }
+        const res = await api('spaces/' + targetSid + '/delete', {});
+        clearSessionCache();
+        dlg.close();
+        const nextSid = Number(res.next_sid) || 0;
+        const nextHash = nextSid ? '#space/' + nextSid : '#space';
+        if (location.hash !== nextHash) history.pushState(null, '', nextHash);
+        await refresh({mode: 'space', sid: nextSid});
+        toast('社区已永久删除');
         break;
     }
     case 'rename-channel': {
@@ -1910,7 +2084,7 @@ async function handleForm(kind, data, f) {
         break;
     }
     case 'join-public': {
-        await api('join', {code: 'public'});
+        await api('join', {space_id: s.sid, code: 'public'});
         if (s.detail?.space) {
             s.detail.space.joined = true;
             saveSpace(s.sid, s.detail);

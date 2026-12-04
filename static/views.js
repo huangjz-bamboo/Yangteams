@@ -31,6 +31,19 @@ function renderCustomIcon(ic, fallback = 'hash') {
     return '<span class="chan-emoji" aria-hidden="true">' + bodyText(ic) + '</span>';
 }
 
+function renderSpaceBadge(name, spIcon) {
+    if (spIcon && (spIcon.startsWith('/') || spIcon.startsWith('http'))) {
+        return '<span aria-hidden="true" class="space-badge has-logo"><img src="' + esc(spIcon) + '" alt="" class="space-logo"></span>';
+    }
+    if (spIcon) {
+        return '<span aria-hidden="true" class="space-badge has-emoji">' + bodyText(spIcon) + '</span>';
+    }
+    const badgeText = Array.from(name || '?').slice(0, 2).join('');
+    return '<span aria-hidden="true" class="space-badge">' + esc(badgeText) + '</span>';
+}
+
+export { renderSpaceBadge };
+
 export function navigation(s, force = false) {
     const user = s.home.user;
     const unread = Number(s.home.unread_notifications) || 0;
@@ -42,7 +55,7 @@ export function navigation(s, force = false) {
         s.rid,
         unread,
         user ? [user.id, user.name, user.avatar || '', user.presence || ''].join(':') : '0',
-        s.home.spaces.map(x => [x.id, x.name, x.icon || ''].join(':')).join('|'),
+        s.home.spaces.map(x => [x.id, x.name, x.icon || '', x.joined ? 1 : 0, x.role || ''].join(':')).join('|'),
         s.mode === 'space' && s.detail ? s.detail.channels.map(c => [c.id, c.name, c.icon || ''].join(':')).join('|') : '',
         s.mode === 'chat' ? s.home.rooms.map(r => r.id + ':' + r.name + ':' + (r.pinned || 0)).join('|') : ''
     ].join('~');
@@ -62,10 +75,7 @@ export function navigation(s, force = false) {
     const spaces = s.home.spaces.map(sp => {
         const selected = sp.id === s.sid && s.mode === 'space';
         const spIcon = sp.icon || (selected && s.detail?.space?.icon) || '';
-        const badgeText = Array.from(sp.name || '?').slice(0, 2).join('');
-        const badge = spIcon
-            ? '<span aria-hidden="true" class="space-badge has-logo"><img src="' + esc(spIcon) + '" alt="" class="space-logo"></span>'
-            : '<span aria-hidden="true" class="space-badge">' + esc(badgeText) + '</span>';
+        const badge = renderSpaceBadge(sp.name, spIcon);
         const allChans = selected && s.detail ? s.detail.channels : [];
         const hasHomeChannel = allChans.length > 1 && allChans[0].name === sp.name;
         const visibleChans = hasHomeChannel ? allChans.slice(1) : allChans;
@@ -74,9 +84,13 @@ export function navigation(s, force = false) {
             '<button type="button" class="' + (c.id === s.cid ? 'active' : '') + '" data-act="channel" ' +
             ident(c.id) + current(c.id === s.cid) + '>' + renderCustomIcon(c.icon, 'hash') + esc(c.name) + '</button>'
         ).join('');
-        return '<div class="spacebranch"><button type="button" class="spacename' +
+        const moreBtn = '<button type="button" class="icon space-more" data-act="more" data-scope="space-item" ' +
+            ident(sp.id) + ' aria-haspopup="menu" aria-expanded="false" aria-controls="commands" aria-label="' +
+            esc('社区选项：' + sp.name) + '" title="社区选项">' + icon('more') + '</button>';
+        return '<div class="spacebranch"><div class="spacecard-wrap"><button type="button" class="spacename' +
             (selected ? ' current-space' : '') + (homeSelected ? ' home-channel-active' : '') +
-            '" data-act="open-space" ' + ident(sp.id) + (homeSelected ? current(true) : '') + '>' + badge + esc(sp.name) + '</button>' +
+            '" data-act="open-space" ' + ident(sp.id) + (homeSelected ? current(true) : '') + '>' + badge +
+            '<span class="spacename-text">' + esc(sp.name) + '</span></button>' + moreBtn + '</div>' +
             (channels ? '<div class="channels">' + channels + '</div>' : '') + '</div>';
     });
     const rooms = s.home.rooms.map(r =>
@@ -92,7 +106,7 @@ export function navigation(s, force = false) {
     } else {
         const sideHead = '<div class="side-head"><h2 class="sidelabel">' + t('社区') + '</h2>' +
             button('space-actions', '', 'plus', 'side-add', 'aria-label="' + t('管理社区列表') + '" title="' + t('管理社区列表') + '"') + '</div>';
-        sideBody = sideHead + spaces.join('');
+        sideBody = sideHead + (spaces.join('') || '<p class="side-empty">暂未添加社区，点击右上角 + 创建或加入</p>');
     }
 
     $('#app-nav').innerHTML = modules;
@@ -133,7 +147,8 @@ export function workspaceSkeleton() {
 
 export function communityPanel(s) {
     const {space, members} = s.detail;
-    const owner = space.owner === s.home.user?.id;
+    const uid = s.home.user?.id || 0;
+    const owner = Boolean(uid && space.owner === uid);
     const isAdmin = owner || space.role === 'admin';
     return '<aside class="info"><section><div class="section-h">' + icon('people') + '<h2>' + t('关于社区') + '</h2></div><h3>' + esc(space.name) + '</h3>' +
         (space.description ? '<p>' + esc(space.description) + '</p>' : '') +
@@ -142,6 +157,8 @@ export function communityPanel(s) {
         (!space.joined ? button('join-current', t('加入社区'), 'plus', 'outline wide') : '') +
         (owner ? button('invite', t('邀请成员'), 'plus', 'outline wide') + button('reset-invite', t('重置邀请码'), 'lock', 'outline wide') : '') +
         (isAdmin ? button('edit-space', t('编辑社区设置'), 'edit', 'outline wide') : '') +
+        (owner ? button('delete-space-prompt', '删除社区', 'trash', 'outline danger-btn wide', ident(space.id)) : '') +
+        (!owner && uid ? button('leave-space-prompt', space.joined ? '退出社区' : '从侧栏移除', 'close', 'outline danger-btn wide', ident(space.id)) : '') +
         '</div></section>' +
         '<section><div class="section-h"><h2>' + t('社区成员') + '</h2><span class="count">' + members.length + '</span></div>' +
         members.slice(0, 5).map(m => '<div class="member">' + avatar(m.name, m.id, m.avatar, m.presence) + '<div><b>' + esc(m.name) + '</b><small>' +
@@ -322,7 +339,20 @@ function photosSection(s) {
 }
 
 export function spacePage(s) {
-    if (!s.detail) return workspaceSkeleton();
+    if (!s.detail) {
+        if (!s.sid && !s.loadingPosts) {
+            return '<div class="blank big">' + icon('layers') +
+                '<h2>还没有显示任何社区</h2>' +
+                '<p>点击下方按钮创建新的私密或公开社区，也可以浏览公开社区或输入邀请码加入。</p>' +
+                '<div class="empty-actions">' +
+                button('new-space', t('创建私密社区'), 'plus', 'primary') +
+                button('new-public-space', '创建公开社区', 'globe', 'outline') +
+                button('browse-spaces', '浏览公开社区', 'layers', 'outline') +
+                button('join-code', t('使用邀请码加入'), 'join', 'outline') +
+                '</div></div>';
+        }
+        return workspaceSkeleton();
+    }
     const channel = s.detail.channels.find(c => c.id === s.cid);
     const activeTab = s.tab || 'posts';
     const coverUrl = resolveChannelCover(s, channel);

@@ -18,7 +18,7 @@ if (!dbUrl || !passphrase || passphrase.length < 12 || !outFile) {
 }
 
 const TABLES = [
-  'users', 'spaces', 'members', 'channels', 'posts', 'replies', 'likes',
+  'users', 'spaces', 'members', 'hidden_spaces', 'channels', 'posts', 'replies', 'likes',
   'reactions', 'attachments', 'wiki_pages', 'polls', 'poll_options', 'poll_votes',
   'tasks', 'events', 'event_rsvps', 'notifications', 'rooms', 'participants', 'messages', 'import_records'
 ];

@@ -308,4 +308,42 @@ class Collaboration(unittest.TestCase):
         photos_list = owner.get(f"/api/spaces/{sid}/media?kind=photo").json["items"]
         self.assertEqual(len(photos_list), 0)
 
+    def test_space_add_discover_leave_hide_and_delete(self):
+        creator, reader = self.account("spcreator"), self.account("spreader")
+        created = creator.post(
+            "/api/spaces",
+            json={"name": "数字田野社", "description": "公开研讨", "public": True, "icon": "🌏", "first_channel": "研究广场"},
+        ).json
+        sid = created["id"]
+        detail = creator.get(f"/api/spaces/{sid}").json
+        self.assertEqual(detail["space"]["icon"], "🌏")
+        self.assertEqual(detail["channels"][0]["name"], "研究广场")
+        cid = detail["channels"][0]["id"]
+        creator.post(f"/api/channels/{cid}/posts", json={"kind": "post", "title": "首帖", "body": "欢迎交流"})
+
+        # Discover & join by space_id
+        disc = reader.get("/api/spaces/discover").json["items"]
+        self.assertTrue(any(x["id"] == sid for x in disc))
+        reader.post("/api/join", json={"space_id": sid})
+        self.assertTrue(any(x["id"] == sid and x["joined"] for x in reader.get("/api/home").json["spaces"]))
+
+        # Leave & hide public space from sidebar
+        leave_res = reader.post(f"/api/spaces/{sid}/leave", json={})
+        self.assertEqual(leave_res.status_code, 200)
+        self.assertFalse(any(x["id"] == sid for x in reader.get("/api/home").json["spaces"]))
+        disc_after = next(x for x in reader.get("/api/spaces/discover").json["items"] if x["id"] == sid)
+        self.assertTrue(bool(disc_after["hidden"]))
+
+        # Restore via join
+        reader.post("/api/join", json={"space_id": sid})
+        self.assertTrue(any(x["id"] == sid for x in reader.get("/api/home").json["spaces"]))
+
+        # Non-owner cannot delete; owner deletes cleanly with cascade
+        self.assertEqual(reader.post(f"/api/spaces/{sid}/delete", json={}).status_code, 403)
+        self.assertEqual(creator.post(f"/api/spaces/{sid}/leave", json={}).status_code, 400)
+        del_res = creator.post(f"/api/spaces/{sid}/delete", json={})
+        self.assertEqual(del_res.status_code, 200)
+        self.assertEqual(creator.get(f"/api/spaces/{sid}").status_code, 404)
+
+
 

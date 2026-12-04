@@ -169,10 +169,19 @@ def recent_replies_for_posts(pids):
 
 # --- 1. Community Settings, Roles, Channel & Post Moderation, Polls ---
 
+@bp.get("/api/spaces/discover")
+def discover_spaces():
+    items = rows("""SELECT s.id, s.name, s.description, s.icon, s.public, s.owner,
+        EXISTS(SELECT 1 FROM members WHERE space=s.id AND user=?) AS joined,
+        EXISTS(SELECT 1 FROM hidden_spaces WHERE space=s.id AND user=?) AS hidden,
+        (SELECT count(*) FROM members WHERE space=s.id) AS member_count
+        FROM spaces s WHERE s.public=1 ORDER BY s.id ASC""", (g.uid, g.uid))
+    return jsonify(items=items)
+
 @bp.post("/api/spaces/<int:sid>/settings")
 def update_space_settings(sid):
     need_auth()
-    sp, _ = require_space_access(sid, "admin")
+    sp, role = require_space_access(sid, "admin")
     if request.json.get("reset_invite"):
         require_space_access(sid, "owner")
         code = secrets.token_urlsafe(12)
@@ -180,8 +189,112 @@ def update_space_settings(sid):
         return jsonify(ok=True, invite=code)
     name = str_field("name", 45)
     desc = str_field("description", 240, True)
-    g.db.execute("UPDATE spaces SET name=?, description=? WHERE id=?", (name, desc, sid))
-    return jsonify(ok=True, name=name, description=desc)
+    cur = one("SELECT icon, public, invite FROM spaces WHERE id=?", (sid,))
+    icon_val = str_field("icon", 120, True) if "icon" in request.json else cur["icon"]
+    pub_val = (1 if request.json.get("public") else 0) if ("public" in request.json and role == "owner") else cur["public"]
+    inv = cur["invite"] or secrets.token_urlsafe(12)
+    g.db.execute("UPDATE spaces SET name=?, description=?, icon=?, public=?, invite=? WHERE id=?",
+                 (name, desc, icon_val, pub_val, inv, sid))
+    return jsonify(ok=True, name=name, description=desc, icon=icon_val, public=pub_val)
+
+@bp.post("/api/spaces/<int:sid>/icon/upload")
+def upload_space_icon(sid):
+    need_auth()
+    from app import inspect_image
+    require_space_access(sid, "admin")
+    f = request.files.get("file") or (request.files.getlist("files") or [None])[0]
+    if not f or not f.filename:
+        abort(400, "请选择社区图标图片。")
+    data = f.read(5 * 1024 * 1024 + 1)
+    if not data or len(data) > 5 * 1024 * 1024:
+        abort(413, "社区图标需在 5 MB 以内。")
+    info = inspect_image(data)
+    if not info:
+        abort(400, "仅支持 PNG、JPG、WebP 或 GIF 图片。")
+    mime, w, h = info
+    ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif"}[mime]
+    skey = hashlib.sha256(data).hexdigest()[:32] + ext
+    target = upload_dir() / skey
+    if not target.exists():
+        target.write_bytes(data)
+    existing = one("SELECT id FROM attachments WHERE space=? AND kind='icon' AND storage_key=?", (sid, skey))
+    if existing:
+        aid = existing[0]
+    else:
+        aid = g.db.execute(
+            """INSERT INTO attachments(space,channel,post,user,kind,name,mime,size,storage_key,width,height,created)
+               VALUES(?,NULL,NULL,?,'icon',?,?,?,?,?,?,?)""",
+            (sid, g.uid, "space-icon" + ext, mime, len(data), skey, w, h, int(time.time()))
+        ).lastrowid
+    url = f"/api/files/{aid}/raw"
+    g.db.execute("UPDATE spaces SET icon=? WHERE id=?", (url, sid))
+    return jsonify(ok=True, icon=url)
+
+def _next_visible_space_id():
+    r = one("""SELECT s.id FROM spaces s
+        WHERE (s.public=1 AND NOT EXISTS(SELECT 1 FROM hidden_spaces hs WHERE hs.user=? AND hs.space=s.id))
+           OR EXISTS(SELECT 1 FROM members WHERE space=s.id AND user=?)
+        ORDER BY s.id LIMIT 1""", (g.uid, g.uid))
+    return r[0] if r else 0
+
+@bp.post("/api/spaces/<int:sid>/leave")
+def leave_space(sid):
+    need_auth()
+    sp = one("SELECT * FROM spaces WHERE id=?", (sid,))
+    if not sp:
+        abort(404, "找不到这个社区。")
+    if sp["owner"] == g.uid:
+        abort(400, "你是该社区的创建者，如需移除请使用「删除社区」。")
+    joined = one("SELECT 1 FROM members WHERE space=? AND user=?", (sid, g.uid))
+    if not sp["public"] and not joined:
+        abort(404, "找不到这个社区。")
+    g.db.execute("DELETE FROM members WHERE space=? AND user=?", (sid, g.uid))
+    if sp["public"]:
+        g.db.execute("INSERT OR IGNORE INTO hidden_spaces(user,space) VALUES(?,?)", (g.uid, sid))
+    return jsonify(ok=True, left_sid=sid, next_sid=_next_visible_space_id())
+
+@bp.post("/api/spaces/<int:sid>/delete")
+def delete_space(sid):
+    need_auth()
+    require_space_access(sid, "owner")
+    cids = [r["id"] for r in rows("SELECT id FROM channels WHERE space=?", (sid,))]
+    if cids:
+        cmarks = ",".join("?" * len(cids))
+        pids = [r["id"] for r in rows(f"SELECT id FROM posts WHERE channel IN ({cmarks})", tuple(cids))]
+    else:
+        pids = []
+    if pids:
+        pmarks = ",".join("?" * len(pids))
+        rids = [r["id"] for r in rows(f"SELECT id FROM replies WHERE post IN ({pmarks})", tuple(pids))]
+        if rids:
+            rmarks = ",".join("?" * len(rids))
+            g.db.execute(f"DELETE FROM import_records WHERE target_type='reply' AND target_id IN ({rmarks})", tuple(rids))
+        g.db.execute(f"DELETE FROM import_records WHERE target_type IN ('post','post_media') AND target_id IN ({pmarks})", tuple(pids))
+        for pid in pids:
+            _delete_post_cascade(pid)
+    if cids:
+        cmarks = ",".join("?" * len(cids))
+        g.db.execute(f"DELETE FROM wiki_pages WHERE channel IN ({cmarks})", tuple(cids))
+    ev_ids = [r["id"] for r in rows("SELECT id FROM events WHERE space=?", (sid,))]
+    if ev_ids:
+        emarks = ",".join("?" * len(ev_ids))
+        g.db.execute(f"DELETE FROM event_rsvps WHERE event IN ({emarks})", tuple(ev_ids))
+    mt_ids = [r["id"] for r in rows("SELECT id FROM meetings WHERE space=?", (sid,))]
+    if mt_ids:
+        mmarks = ",".join("?" * len(mt_ids))
+        g.db.execute(f"DELETE FROM meeting_peers WHERE meeting IN ({mmarks})", tuple(mt_ids))
+        g.db.execute(f"DELETE FROM meeting_signals WHERE meeting IN ({mmarks})", tuple(mt_ids))
+        g.db.execute(f"DELETE FROM meeting_messages WHERE meeting IN ({mmarks})", tuple(mt_ids))
+    g.db.execute("DELETE FROM meetings WHERE space=?", (sid,))
+    g.db.execute("DELETE FROM events WHERE space=?", (sid,))
+    g.db.execute("DELETE FROM tasks WHERE space=?", (sid,))
+    g.db.execute("DELETE FROM notifications WHERE space=?", (sid,))
+    g.db.execute("DELETE FROM attachments WHERE space=?", (sid,))
+    g.db.execute("DELETE FROM channels WHERE space=?", (sid,))
+    g.db.execute("DELETE FROM hidden_spaces WHERE space=?", (sid,))
+    g.db.execute("DELETE FROM members WHERE space=?", (sid,))
+    g.db.execute("DELETE FROM spaces WHERE id=?", (sid,))
+    return jsonify(ok=True, deleted_sid=sid, next_sid=_next_visible_space_id())
 
 @bp.post("/api/spaces/<int:sid>/members/<int:target_uid>")
 def manage_space_member(sid, target_uid):

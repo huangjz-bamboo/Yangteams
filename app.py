@@ -290,10 +290,13 @@ def enrich_messages(items):
     return items
 
 def home_data():
-    spaces = rows("""SELECT s.id,s.name,s.icon,s.public,
+    spaces = rows("""SELECT s.id,s.name,s.icon,s.public,s.owner,
         EXISTS(SELECT 1 FROM members WHERE space=s.id AND user=?) AS joined,
-        COALESCE((SELECT role FROM members WHERE space=s.id AND user=?), '') AS role
-        FROM spaces s WHERE s.public=1 OR EXISTS(SELECT 1 FROM members WHERE space=s.id AND user=?) ORDER BY s.id""", (g.uid, g.uid, g.uid))
+        CASE WHEN s.owner=? AND ?>0 THEN 'owner' ELSE COALESCE((SELECT role FROM members WHERE space=s.id AND user=?), '') END AS role
+        FROM spaces s
+        WHERE (s.public=1 AND NOT EXISTS(SELECT 1 FROM hidden_spaces hs WHERE hs.user=? AND hs.space=s.id))
+           OR EXISTS(SELECT 1 FROM members WHERE space=s.id AND user=?)
+        ORDER BY s.id""", (g.uid, g.uid, g.uid, g.uid, g.uid, g.uid))
     rooms = rows("""SELECT r.id, p.pinned,
         CASE WHEN r.pair IS NULL THEN r.name ELSE (SELECT u.name FROM participants p2
         JOIN users u ON u.id=p2.user WHERE p2.room=r.id AND p2.user<>?) END AS name,
@@ -440,20 +443,32 @@ def sync():
 def create_space():
     name = field("name", 45)
     desc = field("description", 240, True)
-    sid = g.db.execute("INSERT INTO spaces(name,description,owner,invite) VALUES(?,?,?,?)",
-                       (name, desc, g.uid, secrets.token_urlsafe(12))).lastrowid
+    icon_val = field("icon", 120, True)
+    first_chan = field("first_channel", 40, True)
+    pub = 1 if request.json.get("public") else 0
+    sid = g.db.execute(
+        "INSERT INTO spaces(name,description,owner,invite,public,icon) VALUES(?,?,?,?,?,?)",
+        (name, desc, g.uid, secrets.token_urlsafe(12), pub, icon_val)
+    ).lastrowid
     g.db.execute("INSERT INTO members(space,user,role) VALUES(?,?,'owner')", (sid, g.uid))
-    default_channel = "General" if request.accept_languages.best_match(["zh-CN", "en"]) == "en" else "综合讨论"
+    default_channel = first_chan or ("General" if request.accept_languages.best_match(["zh-CN", "en"]) == "en" else "综合讨论")
     g.db.execute("INSERT INTO channels(space,name) VALUES(?,?)", (sid, default_channel))
     return jsonify(id=sid)
 
 @app.post("/api/join")
 @signed
 def join():
-    code = field("code", 80)
-    space = one("SELECT id FROM spaces WHERE (public=1 AND ?='public') OR invite=?", (code, code))
-    if not space:
-        abort(404, "邀请码无效，请向社区创建者确认。")
+    target_sid = request.json.get("space_id")
+    if isinstance(target_sid, int) and target_sid > 0:
+        space = one("SELECT id FROM spaces WHERE id=? AND public=1", (target_sid,))
+        if not space:
+            abort(404, "找不到该公开社区。")
+    else:
+        code = field("code", 80)
+        space = one("SELECT id FROM spaces WHERE (public=1 AND ?='public') OR invite=?", (code, code))
+        if not space:
+            abort(404, "邀请码无效，请向社区创建者确认。")
+    g.db.execute("DELETE FROM hidden_spaces WHERE user=? AND space=?", (g.uid, space[0]))
     g.db.execute("INSERT OR IGNORE INTO members(space,user,role) VALUES(?,?,'member')", (space[0], g.uid))
     return jsonify(id=space[0])
 

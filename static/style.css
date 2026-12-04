@@ -1024,3 +1024,36 @@ dialog.cover-dialog {width:min(680px, calc(100vw - 24px))}
 .cover-preset-meta {padding:8px 10px}
 .cover-preset-meta b {display:block;font-size:13px;color:var(--ink)}
 .cover-preset-meta small {display:block;font-size:11.5px;color:var(--secondary);margin-top:2px}
+
+/* Sidebar Community Card Overflow Menu & Community Add / Remove / Delete Hub */
+.spacecard-wrap {position:relative;display:flex;align-items:center}
+.spacecard-wrap .spacename {padding-right:38px}
+.spacename-text {flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.space-more {
+  position:absolute;right:6px;top:50%;transform:translateY(-50%);
+  width:28px;min-height:28px;padding:0;border-radius:7px;
+  color:var(--secondary);opacity:.72;
+}
+.spacecard-wrap:hover .space-more,.space-more:focus-visible,.space-more[aria-expanded="true"] {
+  opacity:1;color:var(--ink);background:var(--hover);
+}
+.space-badge.has-emoji {font-size:1.15rem}
+.space-badge.has-emoji .fluent-emoji {width:22px;height:22px}
+
+.danger-btn {color:light-dark(#b4232a, #ff999e)!important;border-color:light-dark(rgb(180 35 42 / 28%), rgb(255 153 158 / 30%))!important}
+.danger-btn:hover {background:light-dark(#fdeaea, rgb(180 35 42 / 20%))!important}
+#commands .danger-item {color:light-dark(#b4232a, #ff999e)}
+#commands .danger-item:hover {background:light-dark(#fdeaea, rgb(180 35 42 / 20%))}
+
+.space-mgmt-sec {margin-top:16px;padding-top:14px;border-top:1px solid var(--divider-subtle)}
+.space-mgmt-list {display:grid;gap:8px;max-height:280px;overflow:auto;padding-right:2px}
+.space-mgmt-row {
+  display:flex;align-items:center;gap:10px;padding:9px 11px;
+  border-radius:10px;border:1px solid var(--card-border);background:var(--pane-bg);
+}
+.space-mgmt-meta {flex:1;min-width:0}
+.space-mgmt-meta b {display:block;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.space-mgmt-meta small {display:block;font-size:11.5px;color:var(--secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sm-btn {min-height:30px;padding:4px 10px;font-size:12.5px;flex:none}
+.space-icon-row {display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.empty-actions {display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:16px}

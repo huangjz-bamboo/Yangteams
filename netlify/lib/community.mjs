@@ -220,11 +220,13 @@ export async function home(ctx) {
   const { rows, one, uid, user } = ctx;
   const [spaces, rooms, unreadRow] = await Promise.all([
     rows(
-      `SELECT s.id, s.name, s.icon, s.public,
+      `SELECT s.id, s.name, s.icon, s.public, s.owner,
          (m.user_id IS NOT NULL) AS joined,
          CASE WHEN s.owner = $1 AND $1 > 0 THEN 'owner' ELSE COALESCE(m.role, '') END AS role
        FROM spaces s LEFT JOIN members m ON m.space = s.id AND m.user_id = $1
-       WHERE s.public = 1 OR m.user_id IS NOT NULL ORDER BY s.id`,
+       WHERE (s.public = 1 AND NOT EXISTS(SELECT 1 FROM hidden_spaces hs WHERE hs.user_id = $1 AND hs.space = s.id))
+          OR m.user_id IS NOT NULL
+       ORDER BY s.id`,
       [uid]
     ),
     uid
@@ -249,21 +251,31 @@ export async function home(ctx) {
 export async function createSpace(ctx) {
   const { one, rows, body, uid } = ctx;
   const pub = body.public ? 1 : 0;
-  const invite = pub ? null : randomBytes(16).toString('base64url');
+  const invite = randomBytes(12).toString('base64url');
+  const iconVal = field(body, 'icon', 120, true);
+  const firstChan = field(body, 'first_channel', 40, true);
   const result = await one(
-    'INSERT INTO spaces(name, description, owner, invite, public) VALUES($1, $2, $3, $4, $5) RETURNING id',
-    [field(body, 'name', 45), field(body, 'description', 240, true), uid, invite, pub]
+    'INSERT INTO spaces(name, description, owner, invite, public, icon) VALUES($1, $2, $3, $4, $5, $6) RETURNING id',
+    [field(body, 'name', 45), field(body, 'description', 240, true), uid, invite, pub, iconVal]
   );
   await rows("INSERT INTO members(space, user_id, role) VALUES($1, $2, 'owner')", [result.id, uid]);
-  const name = ctx.request.headers.get('accept-language')?.toLowerCase().startsWith('en') ? 'General' : '综合讨论';
+  const name = firstChan || (ctx.request.headers.get('accept-language')?.toLowerCase().startsWith('en') ? 'General' : '综合讨论');
   await rows('INSERT INTO channels(space, name) VALUES($1, $2)', [result.id, name]);
   return result;
 }
 
 export async function joinSpace(ctx) {
-  const code = field(ctx.body, 'code', 80);
-  const result = await ctx.one("SELECT id FROM spaces WHERE (public = 1 AND $1 = 'public') OR invite = $1", [code]);
-  if (!result) fail(404, '邀请码无效，请向社区创建者确认。');
+  const targetSid = ctx.body?.space_id;
+  let result;
+  if (Number.isInteger(targetSid) && targetSid > 0) {
+    result = await ctx.one('SELECT id FROM spaces WHERE id = $1 AND public = 1', [targetSid]);
+    if (!result) fail(404, '找不到该公开社区。');
+  } else {
+    const code = field(ctx.body, 'code', 80);
+    result = await ctx.one("SELECT id FROM spaces WHERE (public = 1 AND $1 = 'public') OR invite = $1", [code]);
+    if (!result) fail(404, '邀请码无效，请向社区创建者确认。');
+  }
+  await ctx.rows('DELETE FROM hidden_spaces WHERE user_id = $1 AND space = $2', [ctx.uid, result.id]);
   await ctx.rows("INSERT INTO members(space, user_id, role) VALUES($1, $2, 'member') ON CONFLICT DO NOTHING", [result.id, ctx.uid]);
   return result;
 }

@@ -26,8 +26,20 @@ function intParam(url, key) {
   return Number.isSafeInteger(v) && v > 0 ? Math.min(v, 2147483647) : 0;
 }
 
+export async function discoverSpaces(ctx) {
+  const items = await ctx.rows(
+    `SELECT s.id, s.name, s.description, s.icon, s.public, s.owner,
+       EXISTS(SELECT 1 FROM members WHERE space = s.id AND user_id = $1) AS joined,
+       EXISTS(SELECT 1 FROM hidden_spaces WHERE space = s.id AND user_id = $1) AS hidden,
+       (SELECT count(*)::int FROM members WHERE space = s.id) AS member_count
+     FROM spaces s WHERE s.public = 1 ORDER BY s.id ASC`,
+    [ctx.uid]
+  );
+  return { items };
+}
+
 export async function updateSpaceSettings(ctx, sid) {
-  await requireSpaceRole(ctx, sid, 'admin');
+  const { sp, role } = await requireSpaceRole(ctx, sid, 'admin');
   if (ctx.body.reset_invite) {
     await requireSpaceRole(ctx, sid, 'owner');
     const code = randomBytes(12).toString('base64url');
@@ -36,8 +48,103 @@ export async function updateSpaceSettings(ctx, sid) {
   }
   const name = field(ctx.body, 'name', 45);
   const desc = field(ctx.body, 'description', 240, true);
-  await ctx.rows('UPDATE spaces SET name = $1, description = $2 WHERE id = $3', [name, desc, sid]);
-  return { ok: true, name, description: desc };
+  const iconVal = Object.prototype.hasOwnProperty.call(ctx.body, 'icon') ? field(ctx.body, 'icon', 120, true) : (sp.icon || '');
+  const pubVal = (Object.prototype.hasOwnProperty.call(ctx.body, 'public') && role === 'owner') ? (ctx.body.public ? 1 : 0) : sp.public;
+  const inv = sp.invite || randomBytes(12).toString('base64url');
+  await ctx.rows(
+    'UPDATE spaces SET name = $1, description = $2, icon = $3, public = $4, invite = $5 WHERE id = $6',
+    [name, desc, iconVal, pubVal, inv, sid]
+  );
+  return { ok: true, name, description: desc, icon: iconVal, public: pubVal };
+}
+
+export async function uploadSpaceIcon(ctx, sid) {
+  await requireSpaceRole(ctx, sid, 'admin');
+  const form = await readMultipart(ctx.request);
+  const files = await parseUploadedFiles(form);
+  const { buf } = files[0];
+  const info = inspectImage(buf);
+  if (!info) fail(400, '仅支持 PNG、JPG、WebP 或 GIF 图片。');
+  const ext = EXT_BY_MIME.get(info.mime) || '.png';
+  const skey = await saveBlobBuffer(ctx.context, buf, ext, info.mime);
+  let att = await ctx.one("SELECT id FROM attachments WHERE space = $1 AND kind = 'icon' AND storage_key = $2", [sid, skey]);
+  if (!att) {
+    att = await ctx.one(
+      `INSERT INTO attachments(space, user_id, kind, name, mime, size, storage_key, width, height, created)
+       VALUES($1, $2, 'icon', $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+      [sid, ctx.uid, 'space-icon' + ext, info.mime, buf.length, skey, info.width, info.height, ctx.now]
+    );
+  }
+  const url = `/api/files/${att.id}/raw`;
+  await ctx.rows('UPDATE spaces SET icon = $1 WHERE id = $2', [url, sid]);
+  return { ok: true, icon: url };
+}
+
+async function nextVisibleSpaceId(ctx) {
+  const r = await ctx.one(
+    `SELECT s.id FROM spaces s
+     WHERE (s.public = 1 AND NOT EXISTS(SELECT 1 FROM hidden_spaces hs WHERE hs.user_id = $1 AND hs.space = s.id))
+        OR EXISTS(SELECT 1 FROM members m WHERE m.space = s.id AND m.user_id = $1)
+     ORDER BY s.id LIMIT 1`,
+    [ctx.uid]
+  );
+  return r?.id || 0;
+}
+
+export async function leaveSpace(ctx, sid) {
+  const sp = await ctx.one('SELECT * FROM spaces WHERE id = $1', [sid]);
+  if (!sp) fail(404, '找不到这个社区。');
+  if (sp.owner === ctx.uid) fail(400, '你是该社区的创建者，如需移除请使用「删除社区」。');
+  const joined = await ctx.one('SELECT 1 FROM members WHERE space = $1 AND user_id = $2', [sid, ctx.uid]);
+  if (!sp.public && !joined) fail(404, '找不到这个社区。');
+  await ctx.rows('DELETE FROM members WHERE space = $1 AND user_id = $2', [sid, ctx.uid]);
+  if (sp.public) {
+    await ctx.rows('INSERT INTO hidden_spaces(user_id, space) VALUES($1, $2) ON CONFLICT DO NOTHING', [ctx.uid, sid]);
+  }
+  return { ok: true, left_sid: sid, next_sid: await nextVisibleSpaceId(ctx) };
+}
+
+export async function deleteSpace(ctx, sid) {
+  await requireSpaceRole(ctx, sid, 'owner');
+  const chRows = await ctx.rows('SELECT id FROM channels WHERE space = $1', [sid]);
+  const cids = chRows.map(r => r.id);
+  const pRows = cids.length ? await ctx.rows('SELECT id FROM posts WHERE channel = ANY($1::int[])', [cids]) : [];
+  const pids = pRows.map(r => r.id);
+  if (pids.length) {
+    const rRows = await ctx.rows('SELECT id FROM replies WHERE post = ANY($1::int[])', [pids]);
+    const rids = rRows.map(r => r.id);
+    if (rids.length) {
+      await ctx.rows("DELETE FROM import_records WHERE target_type = 'reply' AND target_id = ANY($1::int[])", [rids]);
+    }
+    await ctx.rows("DELETE FROM import_records WHERE target_type IN ('post', 'post_media') AND target_id = ANY($1::int[])", [pids]);
+    for (const pid of pids) {
+      await deletePostCascade(ctx, pid);
+    }
+  }
+  if (cids.length) {
+    await ctx.rows('DELETE FROM wiki_pages WHERE channel = ANY($1::int[])', [cids]);
+  }
+  const evRows = await ctx.rows('SELECT id FROM events WHERE space = $1', [sid]);
+  if (evRows.length) {
+    await ctx.rows('DELETE FROM event_rsvps WHERE event = ANY($1::int[])', [evRows.map(r => r.id)]);
+  }
+  const mtRows = await ctx.rows('SELECT id FROM meetings WHERE space = $1', [sid]);
+  if (mtRows.length) {
+    const mids = mtRows.map(r => r.id);
+    await ctx.rows('DELETE FROM meeting_peers WHERE meeting = ANY($1::int[])', [mids]);
+    await ctx.rows('DELETE FROM meeting_signals WHERE meeting = ANY($1::int[])', [mids]);
+    await ctx.rows('DELETE FROM meeting_messages WHERE meeting = ANY($1::int[])', [mids]);
+  }
+  await ctx.rows('DELETE FROM meetings WHERE space = $1', [sid]);
+  await ctx.rows('DELETE FROM events WHERE space = $1', [sid]);
+  await ctx.rows('DELETE FROM tasks WHERE space = $1', [sid]);
+  await ctx.rows('DELETE FROM notifications WHERE space = $1', [sid]);
+  await ctx.rows('DELETE FROM attachments WHERE space = $1', [sid]);
+  await ctx.rows('DELETE FROM channels WHERE space = $1', [sid]);
+  await ctx.rows('DELETE FROM hidden_spaces WHERE space = $1', [sid]);
+  await ctx.rows('DELETE FROM members WHERE space = $1', [sid]);
+  await ctx.rows('DELETE FROM spaces WHERE id = $1', [sid]);
+  return { ok: true, deleted_sid: sid, next_sid: await nextVisibleSpaceId(ctx) };
 }
 
 export async function manageSpaceMember(ctx, sid, targetUid) {

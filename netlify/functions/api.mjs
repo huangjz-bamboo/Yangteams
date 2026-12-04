@@ -8,7 +8,8 @@ import {
 import { createRoom, messages, pinRoom, uploadRoomFiles } from '../lib/chat.mjs';
 import { bootstrap, sync } from '../lib/sync.mjs';
 import {
-  updateSpaceSettings, manageSpaceMember, manageChannel,
+  discoverSpaces, updateSpaceSettings, uploadSpaceIcon,
+  leaveSpace, deleteSpace, manageSpaceMember, manageChannel,
   setChannelCover, uploadChannelCover, uploadChannelFiles,
   spaceMedia, serveRawFile, serveAvatar, managePost,
   createPollPost, votePoll, channelWiki, channelTasks, updateTask,
@@ -21,6 +22,7 @@ import {
 } from '../lib/importer.mjs';
 
 const MULTIPART_PATHS = [
+  /^spaces\/\d+\/icon\/upload$/,
   /^channels\/\d+\/upload$/,
   /^channels\/\d+\/cover\/upload$/,
   /^rooms\/\d+\/upload$/,
@@ -34,9 +36,13 @@ const routes = [
   ['GET', /^bootstrap$/, bootstrap, false],
   ['GET', /^sync$/, sync, false],
   ['POST', /^spaces$/, createSpace, true],
+  ['GET', /^spaces\/discover$/, discoverSpaces, false],
   ['POST', /^join$/, joinSpace, true],
   ['GET', /^spaces\/(\d+)$/, spaceDetail, false],
   ['POST', /^spaces\/(\d+)\/settings$/, updateSpaceSettings, true],
+  ['POST', /^spaces\/(\d+)\/icon\/upload$/, uploadSpaceIcon, true],
+  ['POST', /^spaces\/(\d+)\/leave$/, leaveSpace, true],
+  ['POST', /^spaces\/(\d+)\/delete$/, deleteSpace, true],
   ['POST', /^spaces\/(\d+)\/members\/(\d+)$/, (ctx, sid, m) => manageSpaceMember(ctx, sid, Number(m[2])), true],
   ['POST', /^spaces\/(\d+)\/channels$/, createChannel, true],
   ['GET', /^spaces\/(\d+)\/media$/, spaceMedia, false],

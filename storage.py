@@ -84,6 +84,8 @@ CREATE TABLE IF NOT EXISTS meeting_messages(
  user INTEGER NOT NULL REFERENCES users, body TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS import_records(
  source_key TEXT PRIMARY KEY, target_type TEXT NOT NULL, target_id INTEGER NOT NULL, imported_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS hidden_spaces(
+ user INTEGER NOT NULL REFERENCES users, space INTEGER NOT NULL REFERENCES spaces, PRIMARY KEY(user,space));
 """
 
 INDEXES_SCHEMA = """
